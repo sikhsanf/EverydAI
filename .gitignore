@@ -1,0 +1,33 @@
+# Python & runtime caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Downloaded LLM / STT / TTS models & runtime config (too large for Git)
+models/*.gguf
+models/whisper/
+models/piper/
+models/backend_config.json
+*.gguf
+*.onnx
+*.ort
+
+# Downloaded Windows binaries & libraries
+bin/win-x64/python/
+bin/win-x64/llama/
+bin/win-x64/whisper/
+bin/win-x64/piper/
+*.exe
+*.dll
+*.pyd
+*.zip
+
+# Generated databases, logs, browser profiles, maps & exports
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.mbtiles
+app_window_profile/
+output/*
+!output/.gitkeep

@@ -1,0 +1,8 @@
+tanggal,no_trx,tipe,kategori,keterangan,nominal
+2026-12-15,TRX-1001,Masuk,Penjualan,Penjualan tunai ATK & Packing,485000
+2026-12-15,TRX-1002,Keluar,Operasional,Beli kantong plastik & bensin kurir,65000
+2026-12-16,TRX-1003,Masuk,Penjualan,Invoice INV-2026-041 Toko Maju,1250000
+2026-12-16,TRX-1004,Keluar,Restock,Bayar PO-2026-018 UD Packindo,420000
+2026-12-17,TRX-1005,Masuk,Penjualan,Penjualan sembako harian,790000
+2026-12-18,TRX-1006,Keluar,Utilitas,Token listrik gudang toko,200000
+2026-12-18,TRX-1007,Masuk,Penjualan,Penjualan tunai kasir pagi,630000
