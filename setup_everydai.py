@@ -325,9 +325,23 @@ def create_windows_shortcuts() -> None:
     icon_path = str(BASE_DIR / "assets" / "everydai.ico")
 
     specs = [
-        ("EverydAI - Office Work.lnk", f'"{app_py}" --profile office --open-browser'),
-        ("EverydAI - Daily Life.lnk", f'"{app_py}" --profile daily_life --open-browser'),
+        ("EverydAI.lnk", f'"{app_py}" --open-browser'),
     ]
+    for old_lnk in ("EverydAI - Office Work.lnk", "EverydAI - Daily Life.lnk"):
+        ps_del = (
+            "$desk = [Environment]::GetFolderPath('Desktop'); "
+            f"$p = Join-Path $desk '{_ps_escape(old_lnk)}'; "
+            "if (Test-Path $p) { Remove-Item -Force $p }"
+        )
+        try:
+            subprocess.run(
+                ["powershell.exe", "-NoProfile", "-Command", ps_del],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except Exception:
+            pass
     for lnk_name, args in specs:
         ps = (
             "$ws = New-Object -ComObject WScript.Shell; "

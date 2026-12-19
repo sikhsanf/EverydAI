@@ -98,17 +98,16 @@ Section "EverydAI Core & Windows Runtimes" SecMain
 
   ; Shortcuts (SetOutPath $INSTDIR sets the working directory for shortcuts)
   SetOutPath "$INSTDIR"
-  CreateShortCut "$DESKTOP\EverydAI - Office Work.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --profile office --open-browser' "$INSTDIR\assets\everydai.ico" 0
-  CreateShortCut "$DESKTOP\EverydAI - Daily Life.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --profile daily_life --open-browser' "$INSTDIR\assets\everydai.ico" 0
+  CreateShortCut "$DESKTOP\EverydAI.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --open-browser' "$INSTDIR\assets\everydai.ico" 0
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\EverydAI - Office Work.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --profile office --open-browser' "$INSTDIR\assets\everydai.ico" 0
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\EverydAI - Daily Life.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --profile daily_life --open-browser' "$INSTDIR\assets\everydai.ico" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\EverydAI.lnk" "$INSTDIR\bin\win-x64\python\pythonw.exe" '"$INSTDIR\app.py" --open-browser' "$INSTDIR\assets\everydai.ico" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Folder Export Output.lnk" "$INSTDIR\output" "" "$INSTDIR\assets\everydai.ico" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall EverydAI.lnk" "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
+  Delete "$DESKTOP\EverydAI.lnk"
   Delete "$DESKTOP\EverydAI - Office Work.lnk"
   Delete "$DESKTOP\EverydAI - Daily Life.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"

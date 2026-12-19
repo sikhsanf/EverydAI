@@ -14,7 +14,7 @@ Gunakan paket **`EverydAI-Windows-SAC-Safe.zip`** (tidak berisi `.exe`, `.dll`, 
    - Memasang **Ollama resmi** (via `winget` bila belum ada; atau memberi link resmi `ollama.com/download/windows`).
    - Menyalakan layanan Ollama & mengunduh model **`qwen2.5:1.5b`** (~1,0 GB, sekali saja).
    - Mengindeks seluruh dokumen lokal ke **SQLite FTS5**.
-   - Membuat 2 ikon shortcut Desktop (**EverydAI - Office Work** & **EverydAI - Daily Life**) yang langsung memanggil `pythonw.exe` bertanda tangan resmi (tanpa jendela hitam console).
+   - Membuat 1 ikon shortcut Desktop (**EverydAI**) yang langsung memanggil `pythonw.exe` bertanda tangan resmi (tanpa jendela hitam console).
    - Membuka **jendela aplikasi desktop mandiri** (Edge/Chrome App mode, tanpa tab & tanpa address bar; 100% SAC-Safe).
 4. Untuk menutup server & jendela sekaligus, klik tombol **Keluar** di kiri bawah sidebar.
    *(Kalau ingin membuka sebagai tab browser biasa, tambahkan flag `--browser-tab`.)*
