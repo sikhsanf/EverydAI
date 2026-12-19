@@ -42,6 +42,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,10 @@ MAPS_DIR = BASE_DIR / "maps"
 OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 PROFILES_DIR = BASE_DIR / "profiles"
+
+APP_VERSION = "0.2.0"
+DEFAULT_UPDATE_REPO = "sikhsanf/EverydAI"
+DEFAULT_UPDATE_BRANCH = "main"
 
 PROFILES: dict[str, dict[str, Any]] = {
     "daily_life": {
@@ -2905,6 +2910,287 @@ class ModelDownloadManager:
 
 
 # ---------------------------------------------------------------------------
+# 8b. Repo Auto-Updater & Offline Changelog
+# ---------------------------------------------------------------------------
+
+
+class UpdateManager:
+    """Checks GitHub commits/zipball for updates and reads local CHANGELOG.md (100% stdlib)."""
+
+    SAFE_ROOT_FILES = {
+        "app.py",
+        "setup_everydai.py",
+        "init_portable.py",
+        "README.md",
+        "CHANGELOG.md",
+        "VERSION",
+        "run.sh",
+        "run_daily_life.bat",
+        "run_office.bat",
+        ".gitignore",
+    }
+    SAFE_DIRS = {"assets", "docs", "tests", "installer"}
+
+    def __init__(self, base_dir: Path, on_updated: Any = None) -> None:
+        self.base_dir = base_dir
+        self.on_updated = on_updated
+        self.repo = os.environ.get("EVERYDAI_UPDATE_REPO", DEFAULT_UPDATE_REPO).strip() or DEFAULT_UPDATE_REPO
+        self.branch = os.environ.get("EVERYDAI_UPDATE_BRANCH", DEFAULT_UPDATE_BRANCH).strip() or DEFAULT_UPDATE_BRANCH
+        self.api_base = os.environ.get("EVERYDAI_GITHUB_API_BASE", "https://api.github.com").strip().rstrip("/")
+        self.state_path = MODELS_DIR / "update_state.json"
+        self._lock = threading.Lock()
+        self.needs_restart = False
+        self._state: dict[str, Any] = self._load_state()
+
+    def current_version(self) -> str:
+        vfile = self.base_dir / "VERSION"
+        try:
+            if vfile.is_file():
+                txt = vfile.read_text(encoding="utf-8", errors="replace").strip()
+                if txt:
+                    return txt
+        except OSError:
+            pass
+        return APP_VERSION
+
+    def _load_state(self) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "installed_sha": "",
+            "installed_version": self.current_version(),
+            "last_checked_at": "",
+            "latest_sha": "",
+            "latest_message": "",
+            "latest_date": "",
+            "recent_commits": [],
+            "update_available": False,
+            "offline": False,
+            "error": "",
+        }
+        try:
+            if self.state_path.is_file():
+                raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    base.update(raw)
+        except Exception:
+            pass
+        base["installed_version"] = self.current_version()
+        return base
+
+    def _save_state(self) -> None:
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _gh_get_json(self, path: str, timeout: float = 6.0) -> Any:
+        url = f"{self.api_base}{path}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "EverydAI-Updater/1.0",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    def status_payload(self) -> dict[str, Any]:
+        with self._lock:
+            st = dict(self._state)
+        st["ok"] = True
+        st["version"] = self.current_version()
+        st["repo"] = self.repo
+        st["branch"] = self.branch
+        st["needs_restart"] = self.needs_restart
+        return st
+
+    def changelog_payload(self) -> dict[str, Any]:
+        cfile = self.base_dir / "CHANGELOG.md"
+        md = ""
+        if cfile.is_file():
+            try:
+                md = cfile.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                md = ""
+        sections: list[dict[str, Any]] = []
+        cur: dict[str, Any] | None = None
+        for line in md.splitlines():
+            s = line.strip()
+            if s.startswith("## "):
+                if cur is not None:
+                    sections.append(cur)
+                cur = {"title": s[3:].strip(), "items": []}
+            elif s.startswith("- ") and cur is not None:
+                cur["items"].append(s[2:].strip())
+        if cur is not None:
+            sections.append(cur)
+        with self._lock:
+            recent = list(self._state.get("recent_commits") or [])
+        return {
+            "ok": True,
+            "version": self.current_version(),
+            "markdown": md,
+            "sections": sections,
+            "recent_commits": recent,
+        }
+
+    def check_update(self, timeout: float = 6.0) -> dict[str, Any]:
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            head = self._gh_get_json(f"/repos/{self.repo}/commits/{self.branch}", timeout=timeout)
+            sha = str(head.get("sha") or "")
+            cinfo = head.get("commit") or {}
+            msg = str(cinfo.get("message") or "").splitlines()[0].strip() if cinfo.get("message") else ""
+            cdate = str(((cinfo.get("committer") or {}).get("date")) or ((cinfo.get("author") or {}).get("date")) or "")[:10]
+
+            recent: list[dict[str, str]] = []
+            try:
+                commits = self._gh_get_json(f"/repos/{self.repo}/commits?per_page=5&sha={self.branch}", timeout=timeout)
+                if isinstance(commits, list):
+                    for item in commits[:5]:
+                        ci = item.get("commit") or {}
+                        cmsg = str(ci.get("message") or "").splitlines()[0].strip() if ci.get("message") else ""
+                        cd = str(((ci.get("committer") or {}).get("date")) or "")[:10]
+                        recent.append({
+                            "sha": str(item.get("sha") or "")[:7],
+                            "message": cmsg,
+                            "date": cd,
+                        })
+            except Exception:
+                if sha:
+                    recent = [{"sha": sha[:7], "message": msg, "date": cdate}]
+
+            with self._lock:
+                installed = str(self._state.get("installed_sha") or "")
+                avail = bool(sha and (not installed or sha != installed))
+                self._state.update({
+                    "last_checked_at": now,
+                    "latest_sha": sha,
+                    "latest_message": msg,
+                    "latest_date": cdate,
+                    "recent_commits": recent,
+                    "update_available": avail,
+                    "offline": False,
+                    "error": "",
+                })
+                self._save_state()
+            return self.status_payload()
+        except Exception as exc:
+            with self._lock:
+                self._state.update({
+                    "last_checked_at": now,
+                    "offline": True,
+                    "error": str(exc),
+                })
+                self._save_state()
+            return self.status_payload()
+
+    def install_update(self, timeout: float = 60.0) -> dict[str, Any]:
+        st = self.check_update(timeout=min(timeout, 8.0))
+        if st.get("offline") or not st.get("latest_sha"):
+            return {
+                "ok": False,
+                "error": "Tidak bisa terhubung ke GitHub. Pastikan internet aktif lalu coba lagi.",
+                "status": st,
+            }
+        target_sha = str(st["latest_sha"])
+        zip_url = f"{self.api_base}/repos/{self.repo}/zipball/{self.branch}"
+        tmp_dir = Path(tempfile.mkdtemp(prefix="everydai_upd_"))
+        zip_path = tmp_dir / "repo.zip"
+        updated_files: list[str] = []
+        try:
+            req = urllib.request.Request(zip_url, headers={"User-Agent": "EverydAI-Updater/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(zip_path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+
+            extract_dir = tmp_dir / "extracted"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(extract_dir)
+
+            roots = [p for p in extract_dir.iterdir() if p.is_dir()]
+            src_root = roots[0] if roots else extract_dir
+
+            for fname in self.SAFE_ROOT_FILES:
+                src = src_root / fname
+                if src.is_file():
+                    dst = self.base_dir / fname
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    updated_files.append(fname)
+
+            for dname in self.SAFE_DIRS:
+                src_dir = src_root / dname
+                if not src_dir.is_dir():
+                    continue
+                for src in src_dir.rglob("*"):
+                    if not src.is_file():
+                        continue
+                    rel = src.relative_to(src_root)
+                    if "__pycache__" in rel.parts:
+                        continue
+                    dst = self.base_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    updated_files.append(str(rel).replace("\\", "/"))
+
+            # Preserve user docs in profiles/*/docs/: only add new files, never overwrite existing
+            src_profiles = src_root / "profiles"
+            if src_profiles.is_dir():
+                for pdir in src_profiles.iterdir():
+                    if not pdir.is_dir():
+                        continue
+                    sys_src = pdir / "system.txt"
+                    if sys_src.is_file():
+                        sys_dst = self.base_dir / "profiles" / pdir.name / "system.txt"
+                        sys_dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(sys_src, sys_dst)
+                        updated_files.append(f"profiles/{pdir.name}/system.txt")
+                    docs_src = pdir / "docs"
+                    if docs_src.is_dir():
+                        for doc in docs_src.rglob("*"):
+                            if doc.is_file():
+                                rel_doc = doc.relative_to(src_root)
+                                dst_doc = self.base_dir / rel_doc
+                                if not dst_doc.exists():
+                                    dst_doc.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(doc, dst_doc)
+                                    updated_files.append(str(rel_doc).replace("\\", "/"))
+
+            new_ver = self.current_version()
+            with self._lock:
+                self.needs_restart = True
+                self._state.update({
+                    "installed_sha": target_sha,
+                    "installed_version": new_ver,
+                    "update_available": False,
+                    "offline": False,
+                    "error": "",
+                })
+                self._save_state()
+
+            if callable(self.on_updated):
+                try:
+                    self.on_updated()
+                except Exception:
+                    pass
+
+            return {
+                "ok": True,
+                "updated_files": len(updated_files),
+                "installed_version": new_ver,
+                "installed_sha": target_sha[:7],
+                "needs_restart": True,
+                "status": self.status_payload(),
+            }
+        except Exception as exc:
+            return {"ok": False, "error": f"Gagal install update: {exc}", "status": self.status_payload()}
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
 # 9. Application State Container
 # ---------------------------------------------------------------------------
 
@@ -2937,6 +3223,7 @@ class AgentApp:
         self.voice = VoiceManager(self.platform)
         self.maps = OfflineMapManager(self.platform)
         self.models = ModelDownloadManager(BASE_DIR, self.platform, on_llm_ready=self._on_llm_downloaded)
+        self.updater = UpdateManager(BASE_DIR, on_updated=self._sync_all_rag)
 
         self._profile_lock = threading.RLock()
         self.active_profile = initial_profile if initial_profile in PROFILES else DEFAULT_PROFILE
@@ -2948,6 +3235,13 @@ class AgentApp:
 
         self.llm.ensure_profile(self.active_profile)
         self.watcher.start()
+
+    def _sync_all_rag(self) -> None:
+        for p in PROFILES:
+            try:
+                self.rag.sync_profile(p)
+            except Exception:
+                pass
 
     def _on_llm_downloaded(self, filename: str) -> None:
         self.watcher.push_external_alert(
@@ -3040,6 +3334,7 @@ class AgentApp:
             },
             "alert_count": len(alerts),
             "active_task_count": len(active_tasks),
+            "update": self.updater.status_payload(),
         }
 
     def list_output_files(self) -> list[dict[str, Any]]:
@@ -3977,6 +4272,54 @@ INDEX_HTML = r"""<!DOCTYPE html>
     text-align: center;
   }
 
+  .update-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    display: none; box-shadow: 0 0 0 3px rgba(16,185,129,0.2);
+  }
+  .update-dot.show { display: inline-block; }
+  .pill-btn.update-ready {
+    border-color: rgba(16, 185, 129, 0.5);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62);
+    display: none; align-items: center; justify-content: center;
+    z-index: 100; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 620px; max-height: 85vh;
+    background: var(--surface); border: 1px solid var(--border-strong);
+    border-radius: 16px; display: flex; flex-direction: column;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45); overflow: hidden;
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+  }
+  .modal-head h3 { font-size: 15.5px; font-weight: 600; color: var(--text); margin: 0; }
+  .modal-body {
+    padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+  }
+  .changelog-sec {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 14px;
+  }
+  .changelog-sec h4 { font-size: 13.5px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+  .changelog-sec ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .commit-row {
+    display: flex; align-items: baseline; gap: 8px; font-size: 12.5px;
+    padding: 6px 0; border-bottom: 1px solid var(--border);
+  }
+  .commit-row:last-child { border-bottom: none; }
+  .commit-sha {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px; padding: 1px 6px; border-radius: 5px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--accent);
+  }
+
   /* Mobile / Samsung Responsive */
   @media (max-width: 820px) {
     .sidebar {
@@ -4094,7 +4437,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <span id="tbModelName" class="tb-sub">Offline</span>
         </button>
       </div>
-      <div class="tb-right">
+      <div class="tb-right" style="display:flex;align-items:center;gap:8px">
+        <button id="tbUpdateBtn" class="pill-btn update-ready" style="display:none" onclick="handleTopUpdateClick()" title="Klik untuk update atau restart EverydAI">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
+          <span id="tbUpdateText">Update Tersedia</span>
+        </button>
+        <button id="tbVersionBtn" class="pill-btn" onclick="openChangelogModal()" title="Lihat versi &amp; Changelog">
+          <span id="tbUpdateDot" class="update-dot"></span>
+          <span id="tbVersionText">v0.2.0</span>
+        </button>
         <button id="tbRagPill" class="pill-btn active" onclick="toggleRag()" title="Gunakan dokumen lokal saat menjawab">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span id="tbRagText">RAG Aktif</span>
@@ -4252,6 +4603,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </div>
           <div class="card">
             <div class="card-head">
+              <h3>Pembaruan Aplikasi &amp; Changelog</h3>
+              <span id="updVersionPill" class="engine-pill">v0.2.0</span>
+            </div>
+            <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <button id="btnCheckUpd" class="btn btn-ghost" onclick="checkUpdates(false)">Cek Update</button>
+              <button id="btnInstallUpd" class="btn btn-accent" style="display:none" onclick="runOneClickUpdate()">Install Update</button>
+              <button id="btnRestartUpd" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart EverydAI</button>
+              <button class="btn btn-ghost" onclick="openChangelogModal()">Lihat Changelog</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
               <h3>Mode Mesin AI</h3>
               <button class="btn btn-ghost" onclick="loadModels();refreshStatus();">Refresh</button>
             </div>
@@ -4280,6 +4644,36 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
     </section>
+  </div>
+</div>
+
+<div id="changelogModal" class="modal-backdrop" onclick="if(event.target===this)closeChangelogModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="clModalTitle">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px">
+        <h3 id="clModalTitle">Changelog &amp; Pembaruan</h3>
+        <span id="clVersionPill" class="engine-pill">v0.2.0</span>
+      </div>
+      <button class="icon-btn" onclick="closeChangelogModal()" title="Tutup">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="clUpdateBox" class="changelog-sec" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div style="min-width:200px;flex:1">
+          <div id="clUpdateTitle" style="font-size:13.5px;font-weight:600;color:var(--text)">Status Pembaruan</div>
+          <div id="clUpdateSub" style="font-size:12px;color:var(--muted)">Memeriksa...</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="clBtnCheck" class="btn btn-ghost" onclick="checkUpdates(false)">Cek Update</button>
+          <button id="clBtnInstall" class="btn btn-accent" style="display:none" onclick="runOneClickUpdate()">Install Update</button>
+          <button id="clBtnRestart" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart EverydAI</button>
+        </div>
+      </div>
+      <div id="clCommitsWrap" style="display:none">
+        <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:0.04em">Commit Terbaru (GitHub)</div>
+        <div id="clCommitsList" class="changelog-sec"></div>
+      </div>
+      <div id="clSectionsWrap"></div>
+    </div>
   </div>
 </div>
 
@@ -4328,7 +4722,8 @@ const state = {
   mapCenter: { lon: 106.8456, lat: -6.2088, z: 10 },
   mapPin: null,
   mapDrag: null,
-  mapInited: false
+  mapInited: false,
+  update: null
 };
 
 const SPARK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2.5c.6 5.1 3.4 7.9 8.5 8.5-5.1.6-7.9 3.4-8.5 8.5-.6-5.1-3.4-7.9-8.5-8.5 5.1-.6 7.9-3.4 8.5-8.5z"/></svg>';
@@ -4563,6 +4958,7 @@ function renderStatus(data) {
   state.voice = data.voice || {};
   state.mapInfo = data.map || { available: false };
   state.docsCount = (data.rag && data.rag.docs) ? data.rag.docs.length : 0;
+  if (data.update) renderUpdateState(data.update);
 
   document.getElementById('btnDaily').classList.toggle('active', state.profile === 'daily_life');
   document.getElementById('btnOffice').classList.toggle('active', state.profile === 'office');
@@ -5408,6 +5804,176 @@ async function shutdownServer() {
   setTimeout(() => { try { window.close(); } catch (e) {} }, 350);
 }
 
+/* ---- Repo Auto-Update & Changelog ---- */
+let updatingNow = false;
+
+function renderUpdateState(upd) {
+  if (!upd) return;
+  state.update = upd;
+  const ver = 'v' + (upd.version || '0.2.0');
+  const shortInstalled = upd.installed_sha ? upd.installed_sha.slice(0, 7) : '';
+  const shortLatest = upd.latest_sha ? upd.latest_sha.slice(0, 7) : '';
+
+  const tbVer = document.getElementById('tbVersionText');
+  if (tbVer) tbVer.textContent = ver;
+  const updPill = document.getElementById('updVersionPill');
+  if (updPill) updPill.textContent = shortInstalled ? `${ver} (${shortInstalled})` : ver;
+  const clPill = document.getElementById('clVersionPill');
+  if (clPill) clPill.textContent = ver;
+
+  const avail = !!upd.update_available;
+  const needRestart = !!upd.needs_restart;
+  const dot = document.getElementById('tbUpdateDot');
+  if (dot) dot.classList.toggle('show', avail && !needRestart);
+
+  const tbBtn = document.getElementById('tbUpdateBtn');
+  const tbTxt = document.getElementById('tbUpdateText');
+  if (tbBtn && tbTxt) {
+    if (needRestart) {
+      tbBtn.style.display = 'inline-flex';
+      tbTxt.textContent = 'Restart EverydAI';
+    } else if (avail) {
+      tbBtn.style.display = 'inline-flex';
+      tbTxt.textContent = updatingNow ? 'Mengunduh...' : 'Update Tersedia';
+    } else {
+      tbBtn.style.display = 'none';
+    }
+  }
+
+  let statusLine = `Versi lokal: ${ver}`;
+  if (needRestart) {
+    statusLine = `Update ke ${ver} (${shortInstalled}) berhasil dipasang! Klik Restart EverydAI untuk memakai versi baru.`;
+  } else if (avail) {
+    statusLine = `Update tersedia di ${upd.repo || 'GitHub'} (${shortLatest || 'terbaru'}${upd.latest_message ? ': ' + upd.latest_message : ''}).`;
+  } else if (upd.offline) {
+    statusLine = `Offline — cek pembaruan dilewati (${ver}${shortInstalled ? ' • ' + shortInstalled : ''}).`;
+  } else if (upd.last_checked_at) {
+    statusLine = `Sudah versi terbaru (${ver}${shortInstalled ? ' • ' + shortInstalled : ''}). Terakhir dicek ${upd.last_checked_at}.`;
+  }
+
+  const stEl = document.getElementById('updStatusText');
+  if (stEl) stEl.textContent = statusLine;
+  const btnInst = document.getElementById('btnInstallUpd');
+  if (btnInst) btnInst.style.display = (avail && !needRestart) ? 'inline-flex' : 'none';
+  const btnRest = document.getElementById('btnRestartUpd');
+  if (btnRest) btnRest.style.display = needRestart ? 'inline-flex' : 'none';
+
+  const clTitle = document.getElementById('clUpdateTitle');
+  const clSub = document.getElementById('clUpdateSub');
+  const clInst = document.getElementById('clBtnInstall');
+  const clRest = document.getElementById('clBtnRestart');
+  if (clTitle) clTitle.textContent = needRestart ? 'Update siap dipakai' : (avail ? 'Update Tersedia!' : 'Status Versi');
+  if (clSub) clSub.textContent = statusLine;
+  if (clInst) clInst.style.display = (avail && !needRestart) ? 'inline-flex' : 'none';
+  if (clRest) clRest.style.display = needRestart ? 'inline-flex' : 'none';
+}
+
+function handleTopUpdateClick() {
+  if (state.update && state.update.needs_restart) {
+    restartEverydAI();
+  } else {
+    runOneClickUpdate();
+  }
+}
+
+async function checkUpdates(silent = false) {
+  const btn = document.getElementById('btnCheckUpd');
+  const clBtn = document.getElementById('clBtnCheck');
+  if (!silent) {
+    if (btn) btn.disabled = true;
+    if (clBtn) clBtn.disabled = true;
+  }
+  try {
+    const res = await api('/api/update/check', { method: 'POST' });
+    renderUpdateState(res);
+    if (!silent) {
+      if (res.offline) showToast('Offline — tidak bisa cek update ke GitHub');
+      else if (res.update_available) showToast('Update tersedia! Klik Install Update.');
+      else showToast('EverydAI sudah versi terbaru');
+    }
+  } catch (e) {
+    if (!silent) showToast('Gagal cek update');
+  } finally {
+    if (btn) btn.disabled = false;
+    if (clBtn) clBtn.disabled = false;
+  }
+}
+
+async function runOneClickUpdate() {
+  if (updatingNow) return;
+  updatingNow = true;
+  renderUpdateState(state.update);
+  showToast('Mengunduh & memasang update dari GitHub...');
+  try {
+    const res = await api('/api/update/install', { method: 'POST' });
+    if (res.status) renderUpdateState(res.status);
+    if (!res.ok) {
+      showToast(res.error || 'Gagal install update');
+      return;
+    }
+    showToast(`Update terpasang (${res.updated_files} file). Memuat ulang...`);
+    await restartEverydAI();
+  } catch (e) {
+    showToast('Gagal mengunduh update: ' + e.message);
+  } finally {
+    updatingNow = false;
+    renderUpdateState(state.update);
+  }
+}
+
+async function restartEverydAI() {
+  showToast('Memulai ulang EverydAI...');
+  try { await api('/api/restart', { method: 'POST' }); } catch (e) {}
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      if (r.ok) { location.reload(); return; }
+    } catch (e) {}
+  }
+  location.reload();
+}
+
+async function openChangelogModal() {
+  document.getElementById('changelogModal').classList.add('open');
+  try {
+    const data = await api('/api/changelog');
+    const secWrap = document.getElementById('clSectionsWrap');
+    const secs = data.sections || [];
+    if (secs.length) {
+      secWrap.innerHTML = secs.map(s => `
+        <div class="changelog-sec" style="margin-bottom:10px">
+          <h4>${esc(s.title)}</h4>
+          <ul>${(s.items || []).map(it => `<li>${formatInlineMd(it)}</li>`).join('')}</ul>
+        </div>
+      `).join('');
+    } else {
+      secWrap.innerHTML = `<div class="changelog-sec"><pre style="white-space:pre-wrap;font-size:12.5px;color:var(--muted)">${esc(data.markdown || 'Belum ada catatan rilis.')}</pre></div>`;
+    }
+    const cWrap = document.getElementById('clCommitsWrap');
+    const cList = document.getElementById('clCommitsList');
+    const commits = data.recent_commits || [];
+    if (commits.length) {
+      cWrap.style.display = 'block';
+      cList.innerHTML = commits.map(c => `
+        <div class="commit-row">
+          <span class="commit-sha">${esc(c.sha || '')}</span>
+          <span style="flex:1;color:var(--text)">${esc(c.message || '')}</span>
+          <span style="color:var(--muted);font-size:11px">${esc(c.date || '')}</span>
+        </div>
+      `).join('');
+    } else {
+      cWrap.style.display = 'none';
+    }
+  } catch (e) {
+    showToast('Gagal memuat changelog');
+  }
+}
+
+function closeChangelogModal() {
+  document.getElementById('changelogModal').classList.remove('open');
+}
+
 /* ---- Pure Vanilla JS Offline Slippy Map Viewer (MBTiles) ---- */
 function lonToX(lon, z) { return ((lon + 180) / 360) * Math.pow(2, z); }
 function latToY(lat, z) {
@@ -5523,6 +6089,7 @@ function bindMapEvents() {
   renderChatArea();
   renderHistoryList();
   await loadAlerts();
+  setTimeout(() => checkUpdates(true), 1500);
   setInterval(() => {
     refreshStatus();
     loadAlerts();
@@ -5540,7 +6107,7 @@ function bindMapEvents() {
 # ---------------------------------------------------------------------------
 
 
-def make_handler(app: AgentApp, shutdown_cb: Any = None):
+def make_handler(app: AgentApp, shutdown_cb: Any = None, restart_cb: Any = None):
     class AgentHTTPHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -5605,6 +6172,14 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None):
 
                 if path == "/api/status":
                     self._send_json(HTTPStatus.OK, app.status())
+                    return
+
+                if path == "/api/update/status":
+                    self._send_json(HTTPStatus.OK, app.updater.status_payload())
+                    return
+
+                if path == "/api/changelog":
+                    self._send_json(HTTPStatus.OK, app.updater.changelog_payload())
                     return
 
                 if path == "/api/models":
@@ -5812,6 +6387,20 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None):
                     self._send_json(HTTPStatus.OK, app.pull_ollama_model(mname))
                     return
 
+                if path == "/api/update/check":
+                    self._send_json(HTTPStatus.OK, app.updater.check_update())
+                    return
+
+                if path == "/api/update/install":
+                    self._send_json(HTTPStatus.OK, app.updater.install_update())
+                    return
+
+                if path == "/api/restart":
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "EverydAI sedang dimulai ulang..."})
+                    if callable(restart_cb):
+                        threading.Timer(0.25, restart_cb).start()
+                    return
+
                 if path == "/api/shutdown":
                     self._send_json(HTTPStatus.OK, {"ok": True, "message": "EverydAI sedang dimatikan..."})
                     if callable(shutdown_cb):
@@ -5983,6 +6572,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     server_ref: dict[str, ThreadingHTTPServer] = {}
+    restart_flag = {"requested": False}
 
     def _trigger_shutdown() -> None:
         app.watcher.stop()
@@ -5991,8 +6581,15 @@ def main(argv: list[str] | None = None) -> int:
         if srv is not None:
             threading.Thread(target=srv.shutdown, daemon=True).start()
 
+    def _trigger_restart() -> None:
+        restart_flag["requested"] = True
+        _trigger_shutdown()
+
     try:
-        server = ThreadingHTTPServer((args.host, args.port), make_handler(app, shutdown_cb=_trigger_shutdown))
+        server = ThreadingHTTPServer(
+            (args.host, args.port),
+            make_handler(app, shutdown_cb=_trigger_shutdown, restart_cb=_trigger_restart),
+        )
     except OSError:
         app.watcher.stop()
         app.llm.stop()
@@ -6024,6 +6621,21 @@ def main(argv: list[str] | None = None) -> int:
         app.watcher.stop()
         app.llm.stop()
         server.server_close()
+    if restart_flag["requested"]:
+        clean_args = [a for a in (argv if argv is not None else sys.argv[1:]) if a != "--open-browser"]
+        if "--no-browser" not in clean_args:
+            clean_args.append("--no-browser")
+        kw: dict[str, Any] = {"cwd": str(BASE_DIR)}
+        if not sys.platform.startswith("win"):
+            kw["start_new_session"] = True
+        else:
+            kw["creationflags"] = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
+            kw.update({"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL})
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *clean_args], **kw)
     return 0
 
 

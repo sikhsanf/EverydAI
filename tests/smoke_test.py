@@ -491,10 +491,113 @@ def run_ollama_adapter_tests() -> None:
             cfg_path.unlink(missing_ok=True)
 
 
+def run_updater_tests() -> None:
+    import io
+    import shutil
+    import tempfile
+    import threading
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    print("[7/7] Testing Repo Auto-Updater & Offline Changelog (fake GitHub API)...")
+    tmp_root = Path(tempfile.mkdtemp(prefix="everydai_upd_test_"))
+    try:
+        # Prepare a fake local installation with a custom user CSV that MUST NOT be overwritten
+        (tmp_root / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+        (tmp_root / "CHANGELOG.md").write_text("# Changelog\n\n## v0.1.0\n- Initial\n", encoding="utf-8")
+        (tmp_root / "models").mkdir(parents=True, exist_ok=True)
+        user_csv = tmp_root / "profiles" / "office" / "docs" / "stok_toko.csv"
+        user_csv.parent.mkdir(parents=True, exist_ok=True)
+        user_csv.write_text("CUSTOM_USER_DATA_DO_NOT_OVERWRITE\n", encoding="utf-8")
+
+        # Build fake GitHub zipball payload
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("sikhsanf-EverydAI-abc1234/VERSION", "0.2.0\n")
+            zf.writestr("sikhsanf-EverydAI-abc1234/CHANGELOG.md", "# Changelog\n\n## v0.2.0\n- **Auto-Update:** 1-klik!\n")
+            zf.writestr("sikhsanf-EverydAI-abc1234/profiles/office/docs/stok_toko.csv", "DEFAULT_CSV_SHOULD_NOT_OVERWRITE\n")
+            zf.writestr("sikhsanf-EverydAI-abc1234/profiles/office/docs/new_guide.md", "# New Guide\n")
+        zip_bytes = zbuf.getvalue()
+
+        class FakeGHHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/repos/sikhsanf/EverydAI/commits/main"):
+                    raw = json.dumps({
+                        "sha": "abc1234567890",
+                        "commit": {"message": "feat: add 1-click updater", "committer": {"date": "2026-12-19T15:30:00Z"}},
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if self.path.startswith("/repos/sikhsanf/EverydAI/commits?"):
+                    raw = json.dumps([{
+                        "sha": "abc1234567890",
+                        "commit": {"message": "feat: add 1-click updater", "committer": {"date": "2026-12-19T15:30:00Z"}},
+                    }]).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if self.path.startswith("/repos/sikhsanf/EverydAI/zipball/main"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        gh_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGHHandler)
+        gh_port = gh_srv.server_address[1]
+        threading.Thread(target=gh_srv.serve_forever, daemon=True).start()
+        old_base = os.environ.get("EVERYDAI_GITHUB_API_BASE")
+        os.environ["EVERYDAI_GITHUB_API_BASE"] = f"http://127.0.0.1:{gh_port}"
+        try:
+            upd = agent_app.UpdateManager(tmp_root)
+            upd.state_path = tmp_root / "models" / "update_state.json"
+
+            cl0 = upd.changelog_payload()
+            assert cl0["version"] == "0.1.0" and len(cl0["sections"]) == 1, cl0
+
+            st = upd.check_update()
+            assert st["update_available"] is True and st["latest_sha"] == "abc1234567890", st
+
+            inst = upd.install_update()
+            assert inst["ok"] is True and inst["installed_version"] == "0.2.0" and inst["needs_restart"] is True, inst
+            assert (tmp_root / "VERSION").read_text(encoding="utf-8").strip() == "0.2.0"
+            assert user_csv.read_text(encoding="utf-8") == "CUSTOM_USER_DATA_DO_NOT_OVERWRITE\n", "User CSV was overwritten!"
+            assert (tmp_root / "profiles" / "office" / "docs" / "new_guide.md").is_file(), "New doc was not added!"
+
+            st2 = upd.check_update()
+            assert st2["update_available"] is False, st2
+            cl1 = upd.changelog_payload()
+            assert cl1["version"] == "0.2.0" and "v0.2.0" in cl1["sections"][0]["title"], cl1
+            print("      PASS")
+        finally:
+            if old_base is None:
+                os.environ.pop("EVERYDAI_GITHUB_API_BASE", None)
+            else:
+                os.environ["EVERYDAI_GITHUB_API_BASE"] = old_base
+            gh_srv.shutdown()
+            gh_srv.server_close()
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def main() -> int:
     run_unit_tests()
     run_http_tests()
     run_ollama_adapter_tests()
+    run_updater_tests()
     print("=== ALL SMOKE TESTS PASSED ===")
     return 0
 

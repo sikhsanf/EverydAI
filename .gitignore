@@ -8,6 +8,7 @@ models/*.gguf
 models/whisper/
 models/piper/
 models/backend_config.json
+models/update_state.json
 *.gguf
 *.onnx
 *.ort
