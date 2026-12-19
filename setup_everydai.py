@@ -251,23 +251,44 @@ def start_ollama_server(cli: Path, url: str = DEFAULT_OLLAMA_URL, wait_sec: int 
     if is_windows():
         kw["creationflags"] = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
     else:
         kw["start_new_session"] = True
     try:
-        subprocess.Popen([str(cli), "serve"], **kw)
+        proc = subprocess.Popen([str(cli), "serve"], **kw)
     except OSError as exc:
         print(f"[ERROR] Gagal menyalakan ollama serve: {exc}")
         log_f.close()
         return False
 
     deadline = time.monotonic() + wait_sec
+    tried_app = False
     while time.monotonic() < deadline:
         if ollama_tags(url, timeout=1.0) is not None:
             return True
+        if proc.poll() is not None and not tried_app and is_windows():
+            tried_app = True
+            app_exe = cli.with_name("ollama app.exe")
+            if app_exe.is_file():
+                try:
+                    subprocess.Popen(
+                        [str(app_exe)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    )
+                except OSError:
+                    pass
         time.sleep(0.6)
+    try:
+        log_f.flush()
+        tail = (logs_dir / "ollama.log").read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
+        if tail:
+            print("[LOG]   " + " | ".join(tail))
+    except Exception:
+        pass
     return False
 
 
@@ -375,7 +396,6 @@ def launch_everydai(profile: str = "office", ollama_url: str = DEFAULT_OLLAMA_UR
     if is_windows():
         kw["creationflags"] = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
     else:
