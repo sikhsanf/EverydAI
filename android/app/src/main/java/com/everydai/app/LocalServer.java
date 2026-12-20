@@ -1,5 +1,9 @@
 package com.everydai.app;
 
+import android.app.ActivityManager;
+import android.content.Context;
+import android.os.Build;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -49,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocalServer {
     private static final int PREFERRED_PORT = 3000;
     private static final int LLAMA_PORT = 8081;
-    private static final String DEFAULT_VERSION = "0.3.0";
+    private static final String DEFAULT_VERSION = "0.3.1";
 
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini", "itu",
@@ -91,25 +95,44 @@ public class LocalServer {
 
     private static final List<ModelSpec> MODEL_CATALOG = Arrays.asList(
             new ModelSpec(
+                    "qwen25_0.5b",
+                    "Qwen 2.5 0.5B Instruct",
+                    "Ultra Ringan (HP RAM 4 GB)",
+                    "~0,40 GB",
+                    "Super ringan & instan (~0,8 GB aktif). Aman di HP RAM kecil atau untuk tanya cepat.",
+                    "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                    "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+            ),
+            new ModelSpec(
                     "qwen25_1.5b",
                     "Qwen 2.5 1.5B Instruct",
                     "Rekomendasi HP & Offline Cepat",
                     "~1,04 GB",
-                    "Cepat di CPU ARM64 + hemat RAM (~1,5 GB aktif). Cocok untuk Daily Life & Office ringan di HP.",
+                    "Cepat di CPU ARM64 + hemat RAM (~1,6 GB aktif). Cocok untuk Daily Life & Office ringan di HP.",
                     "qwen2.5-1.5b-instruct-q4_k_m.gguf",
                     "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
             ),
             new ModelSpec(
                     "qwen25_3b",
                     "Qwen 2.5 3B Instruct",
-                    "Lebih Pintar (RAM 8 GB+)",
+                    "Seimbang (HP RAM 12 GB)",
                     "~1,96 GB",
-                    "Penalaran & draf surat/PO/rumus Excel lebih tajam (~2,8 GB aktif). Direkomendasikan untuk HP RAM 8–12 GB.",
+                    "Penalaran & draf surat/PO/rumus Excel lebih tajam (~2,8 GB aktif). Ideal untuk HP RAM 12 GB+.",
                     "qwen2.5-3b-instruct-q4_k_m.gguf",
                     "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+            ),
+            new ModelSpec(
+                    "qwen25_7b",
+                    "Qwen 2.5 7B Instruct",
+                    "Pro (HP RAM 16 GB+)",
+                    "~4,68 GB",
+                    "Kualitas tertinggi (~5,8 GB aktif). Hanya disarankan untuk perangkat RAM 16 GB+ (lambat di CPU HP).",
+                    "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+                    "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
             )
     );
 
+    private final Context appContext;
     private final File baseDir;
     private final File nativeLibDir;
     private final File modelsDir;
@@ -135,7 +158,8 @@ public class LocalServer {
     private final Set<String> dismissedAlerts = Collections.synchronizedSet(new HashSet<>());
     private final JSONArray tasks = new JSONArray();
 
-    public LocalServer(File baseDir, File nativeLibDir, String indexHtml, Runnable onShutdown) {
+    public LocalServer(Context appContext, File baseDir, File nativeLibDir, String indexHtml, Runnable onShutdown) {
+        this.appContext = appContext;
         this.baseDir = baseDir;
         this.nativeLibDir = nativeLibDir;
         this.modelsDir = new File(baseDir, "models");
@@ -560,6 +584,10 @@ public class LocalServer {
             }
             if ("/api/status".equals(path)) {
                 sendJson(out, 200, buildStatus());
+                return;
+            }
+            if ("/api/device".equals(path)) {
+                sendJson(out, 200, buildDeviceCheck());
                 return;
             }
             if ("/api/update/status".equals(path)) {
@@ -1260,6 +1288,138 @@ public class LocalServer {
         return llm;
     }
 
+    private double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+
+    private JSONObject buildDeviceCheck() throws Exception {
+        double ramTotal = 6.0;
+        double ramAvail = 3.0;
+        try {
+            ActivityManager am = (ActivityManager) appContext.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem > 0) {
+                    ramTotal = round1(mi.totalMem / (1024.0 * 1024.0 * 1024.0));
+                    ramAvail = round1(mi.availMem / (1024.0 * 1024.0 * 1024.0));
+                }
+            }
+        } catch (Exception ignored) {}
+
+        double storageFree = round1(baseDir.getUsableSpace() / (1024.0 * 1024.0 * 1024.0));
+        int cpuCores = Runtime.getRuntime().availableProcessors();
+        String arch = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
+                ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        String mfg = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.trim();
+        String mod = Build.MODEL == null ? "Android" : Build.MODEL.trim();
+        String deviceName = (!mfg.isEmpty() && !mod.toLowerCase(Locale.ROOT).startsWith(mfg.toLowerCase(Locale.ROOT)))
+                ? (mfg.substring(0, 1).toUpperCase(Locale.ROOT) + mfg.substring(1) + " " + mod)
+                : mod;
+
+        String[] ids = {"qwen25_0.5b", "qwen25_1.5b", "qwen25_3b", "qwen25_7b"};
+        String[] olls = {"qwen2.5:0.5b", "qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"};
+        String[] names = {"Qwen 2.5 0.5B Instruct", "Qwen 2.5 1.5B Instruct", "Qwen 2.5 3B Instruct", "Qwen 2.5 7B Instruct"};
+        String[] sizes = {"~0,40 GB", "~1,04 GB", "~1,96 GB", "~4,68 GB"};
+        double[] diskGbs = {0.45, 1.15, 2.1, 4.9};
+        double[] ramNeeds = {0.8, 1.6, 2.8, 5.8};
+
+        String tier;
+        String tierLabel;
+        int recIdx;
+        String[] statuses;
+        String[] reasons;
+        if (ramTotal < 5.0) {
+            tier = "ultra_light";
+            tierLabel = "Ultra Ringan (HP RAM Kecil)";
+            recIdx = 0;
+            statuses = new String[]{"recommended", "heavy", "unsupported", "unsupported"};
+            reasons = new String[]{
+                    "Paling pas & stabil di HP RAM < 5 GB.",
+                    "Rawan force-close saat RAM penuh.",
+                    "Terlalu besar untuk RAM HP ini.",
+                    "Tidak didukung di RAM HP ini."
+            };
+        } else if (ramTotal < 10.5) {
+            tier = "light";
+            tierLabel = "Ringan & Cepat (HP Menengah)";
+            recIdx = 1;
+            statuses = new String[]{"compatible", "recommended", "heavy", "unsupported"};
+            reasons = new String[]{
+                    "Sangat ringan & responsif.",
+                    "Keseimbangan terbaik kecepatan vs kualitas.",
+                    "Butuh RAM lega; bisa agak lambat/hangat.",
+                    "Terlalu berat untuk HP RAM < 11 GB."
+            };
+        } else if (ramTotal < 15.0) {
+            tier = "balanced";
+            tierLabel = "Seimbang (HP RAM 12 GB)";
+            recIdx = 2;
+            statuses = new String[]{"compatible", "compatible", "recommended", "heavy"};
+            reasons = new String[]{
+                    "Sangat ringan.",
+                    "Sangat cepat untuk chat harian.",
+                    "Ideal untuk jawaban lebih cerdas & dokumen.",
+                    "Bisa berat & boros baterai di CPU HP."
+            };
+        } else {
+            tier = "pro";
+            tierLabel = "Flagship (HP RAM 16 GB+)";
+            recIdx = 2;
+            statuses = new String[]{"compatible", "compatible", "recommended", "compatible"};
+            reasons = new String[]{
+                    "Sangat ringan.",
+                    "Sangat cepat.",
+                    "Paling pas & tetap responsif di HP.",
+                    "RAM cukup, tapi lambat di CPU HP."
+            };
+        }
+
+        JSONArray modelsArr = new JSONArray();
+        for (int i = 0; i < ids.length; i++) {
+            modelsArr.put(new JSONObject()
+                    .put("id", ids[i])
+                    .put("ollama", olls[i])
+                    .put("name", names[i])
+                    .put("size_label", sizes[i])
+                    .put("ram_need_gb", ramNeeds[i])
+                    .put("status", statuses[i])
+                    .put("reason", reasons[i]));
+        }
+
+        String storageWarning = "";
+        if (storageFree > 0 && storageFree < diskGbs[recIdx] + 0.5) {
+            storageWarning = "Storage bebas tinggal " + storageFree + " GB (butuh ~" + diskGbs[recIdx]
+                    + " GB + margin 0,5 GB). Kosongkan storage atau pilih model lebih kecil.";
+        }
+        String summary = "Dengan RAM " + ramTotal + " GB (" + ramAvail + " GB bebas) & " + cpuCores
+                + " core CPU (" + arch + "), rekomendasi terbaik adalah "
+                + names[recIdx] + " (" + sizes[recIdx] + ").";
+
+        return new JSONObject()
+                .put("ok", true)
+                .put("device_name", deviceName)
+                .put("os_label", "Android " + Build.VERSION.RELEASE)
+                .put("arch", arch)
+                .put("is_mobile", true)
+                .put("cpu_cores", cpuCores)
+                .put("cpu_name", arch)
+                .put("ram_total_gb", ramTotal)
+                .put("ram_avail_gb", ramAvail)
+                .put("storage_free_gb", storageFree)
+                .put("gpu_name", "ARM64 Mobile CPU")
+                .put("gpu_vram_gb", 0.0)
+                .put("tier", tier)
+                .put("tier_label", tierLabel)
+                .put("recommended_gguf_id", ids[recIdx])
+                .put("recommended_ollama", olls[recIdx])
+                .put("recommended_name", names[recIdx])
+                .put("recommended_size_label", sizes[recIdx])
+                .put("summary", summary)
+                .put("storage_warning", storageWarning)
+                .put("models", modelsArr);
+    }
+
     private JSONObject buildStatus() throws Exception {
         JSONArray alerts = buildAlerts();
         return new JSONObject()
@@ -1270,6 +1430,7 @@ public class LocalServer {
                 .put("platform", "android-arm64")
                 .put("cpu_count", Runtime.getRuntime().availableProcessors())
                 .put("safe_threads", Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2)))
+                .put("device", buildDeviceCheck())
                 .put("llm", buildLlmStatus())
                 .put("voice", new JSONObject().put("stt", false).put("tts", false).put("browser_tts", true))
                 .put("map", new JSONObject().put("available", false))
@@ -1325,6 +1486,7 @@ public class LocalServer {
                 .put("ok", true)
                 .put("backend_mode", backendMode)
                 .put("active_backend", "ready".equals(llamaState) ? "llama" : (reachable ? "ollama" : "llama"))
+                .put("device", buildDeviceCheck())
                 .put("engines", new JSONObject()
                         .put("ollama", reachable)
                         .put("ollama_cli", false)

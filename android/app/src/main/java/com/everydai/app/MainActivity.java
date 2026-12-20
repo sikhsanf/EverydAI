@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
 
         String indexHtml = readAssetText("www/index.html");
         File nativeLibDir = new File(getApplicationInfo().nativeLibraryDir);
-        localServer = new LocalServer(baseDir, nativeLibDir, indexHtml, () -> runOnUiThread(this::finish));
+        localServer = new LocalServer(getApplicationContext(), baseDir, nativeLibDir, indexHtml, () -> runOnUiThread(this::finish));
         try {
             int port = localServer.start();
             webView.loadUrl("http://127.0.0.1:" + port + "/");

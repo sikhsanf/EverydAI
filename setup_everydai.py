@@ -393,6 +393,66 @@ def launch_everydai(profile: str = "office", ollama_url: str = DEFAULT_OLLAMA_UR
     print(f"[RUN]   EverydAI ({profile}) diluncurkan sebagai jendela aplikasi mandiri (Edge/Chrome App mode).")
 
 
+def detect_device_spec() -> dict:
+    """Quick stdlib hardware check returning RAM, CPU cores, free disk, and suggested Ollama model."""
+    ram_total, ram_avail = 8.0, 4.0
+    try:
+        if is_windows():
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                ram_total = round(stat.ullTotalPhys / (1024 ** 3), 1)
+                ram_avail = round(stat.ullAvailPhys / (1024 ** 3), 1)
+        elif Path("/proc/meminfo").is_file():
+            info: dict[str, int] = {}
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    toks = v.strip().split()
+                    if toks and toks[0].isdigit():
+                        info[k.strip()] = int(toks[0])
+            if info.get("MemTotal", 0) > 0:
+                ram_total = round(info["MemTotal"] / (1024 ** 2), 1)
+                ram_avail = round(info.get("MemAvailable", info.get("MemFree", 0)) / (1024 ** 2), 1)
+    except Exception:
+        pass
+    try:
+        disk_free = round(shutil.disk_usage(BASE_DIR).free / (1024 ** 3), 1)
+    except Exception:
+        disk_free = 0.0
+    cores = os.cpu_count() or 4
+    if ram_total >= 15.0 and ram_avail >= 6.0:
+        suggested = "qwen2.5:7b"
+    elif ram_total >= 11.0 or (ram_total >= 7.5 and ram_avail >= 3.8 and cores >= 6):
+        suggested = "qwen2.5:3b"
+    elif ram_total >= 5.5:
+        suggested = "qwen2.5:1.5b"
+    else:
+        suggested = "qwen2.5:0.5b"
+    return {
+        "ram_total_gb": ram_total,
+        "ram_avail_gb": ram_avail,
+        "cpu_cores": cores,
+        "storage_free_gb": disk_free,
+        "suggested_model": suggested,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -401,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     p = argparse.ArgumentParser(description="Setup SAC-Safe EverydAI (Ollama Backend)")
-    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Model Ollama yang diunduh (default: {DEFAULT_MODEL})")
+    p.add_argument("--model", default=DEFAULT_MODEL, help=f"Model Ollama yang diunduh (default: {DEFAULT_MODEL}, atau 'auto' sesuai spek)")
     p.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL, help=f"URL API Ollama (default: {DEFAULT_OLLAMA_URL})")
     p.add_argument("--skip-pull", action="store_true", help="Lewati unduh model Ollama")
     p.add_argument("--no-shortcuts", action="store_true", help="Lewati pembuatan shortcut Desktop")
@@ -418,6 +478,15 @@ def main(argv: list[str] | None = None) -> int:
     if not check_python_and_fts5():
         return 1
     print("[OK]    Python & SQLite FTS5 siap.")
+
+    spec = detect_device_spec()
+    if str(args.model).strip().lower() == "auto":
+        args.model = spec["suggested_model"]
+    print(
+        f"[DEVICE] RAM {spec['ram_total_gb']} GB ({spec['ram_avail_gb']} GB bebas) | "
+        f"{spec['cpu_cores']} core CPU | Disk bebas {spec['storage_free_gb']} GB | "
+        f"Saran model: {spec['suggested_model']}"
+    )
 
     cli = find_ollama_cli()
     tags = ollama_tags(ollama_url)

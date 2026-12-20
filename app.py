@@ -60,7 +60,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 PROFILES_DIR = BASE_DIR / "profiles"
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.1"
 DEFAULT_UPDATE_REPO = "sikhsanf/EverydAI"
 DEFAULT_UPDATE_BRANCH = "main"
 
@@ -765,6 +765,216 @@ class PlatformManager:
 
         return None
 
+    def _read_memory_gb(self) -> tuple[float, float]:
+        """Return (total_ram_gb, available_ram_gb) using OS-native stdlib APIs."""
+        try:
+            if self.is_windows:
+                import ctypes
+
+                class MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                stat = MEMORYSTATUSEX()
+                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                    return round(stat.ullTotalPhys / (1024 ** 3), 1), round(stat.ullAvailPhys / (1024 ** 3), 1)
+            elif Path("/proc/meminfo").is_file():
+                info: dict[str, int] = {}
+                for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        toks = v.strip().split()
+                        if toks and toks[0].isdigit():
+                            info[k.strip()] = int(toks[0])
+                total_kb = info.get("MemTotal", 0)
+                avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+                if total_kb > 0:
+                    return round(total_kb / (1024 ** 2), 1), round(avail_kb / (1024 ** 2), 1)
+            elif self.platform_key == "macos-arm64":
+                proc = subprocess.run(
+                    ["sysctl", "-n", "hw.memsize"],
+                    capture_output=True, text=True, timeout=2,
+                )
+                if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                    total = round(int(proc.stdout.strip()) / (1024 ** 3), 1)
+                    return total, round(total * 0.5, 1)
+        except Exception:
+            pass
+        return 8.0, 4.0
+
+    def _detect_hw_static(self) -> dict[str, Any]:
+        if hasattr(self, "_hw_cache"):
+            return self._hw_cache  # type: ignore[attr-defined]
+        arch = platform.machine() or "unknown"
+        os_label = f"{platform.system()} {platform.release()}".strip()
+        device_name = platform.node() or os_label
+        cpu_name = platform.processor() or ""
+
+        if self.is_windows and not cpu_name:
+            try:
+                import winreg  # type: ignore[import-not-found]
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                    cpu_name = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+            except Exception:
+                pass
+        elif not cpu_name and Path("/proc/cpuinfo").is_file():
+            try:
+                for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.lower().startswith("model name") and ":" in line:
+                        cpu_name = line.split(":", 1)[1].strip()
+                        break
+            except Exception:
+                pass
+        if not cpu_name:
+            cpu_name = f"CPU ({arch})"
+
+        gpu_name = "CPU-only / Integrated"
+        gpu_vram_gb = 0.0
+        if shutil.which("nvidia-smi"):
+            try:
+                proc = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=2,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    first = proc.stdout.strip().splitlines()[0]
+                    parts = [x.strip() for x in first.split(",")]
+                    if parts:
+                        gpu_name = parts[0]
+                    if len(parts) > 1:
+                        try:
+                            gpu_vram_gb = round(float(parts[1]) / 1024.0, 1)
+                        except ValueError:
+                            pass
+            except Exception:
+                pass
+
+        self._hw_cache = {
+            "device_name": device_name,
+            "os_label": os_label,
+            "arch": arch,
+            "cpu_name": cpu_name,
+            "gpu_name": gpu_name,
+            "gpu_vram_gb": gpu_vram_gb,
+        }
+        return self._hw_cache
+
+    def device_check(self) -> dict[str, Any]:
+        hw = self._detect_hw_static()
+        ram_total, ram_avail = self._read_memory_gb()
+        try:
+            usage = shutil.disk_usage(self.base_dir)
+            storage_free = round(usage.free / (1024 ** 3), 1)
+        except Exception:
+            storage_free = 0.0
+        cpu_cores = int(self.cpu_count)
+        is_mobile = bool(self.is_termux)
+        gpu_vram = float(hw["gpu_vram_gb"])
+
+        specs = [
+            {"id": "qwen25_0.5b", "ollama": "qwen2.5:0.5b", "name": "Qwen 2.5 0.5B Instruct", "size_label": "~0,40 GB", "disk_gb": 0.45, "ram_need": 0.8},
+            {"id": "qwen25_1.5b", "ollama": "qwen2.5:1.5b", "name": "Qwen 2.5 1.5B Instruct", "size_label": "~1,04 GB", "disk_gb": 1.15, "ram_need": 1.6},
+            {"id": "qwen25_3b", "ollama": "qwen2.5:3b", "name": "Qwen 2.5 3B Instruct", "size_label": "~1,96 GB", "disk_gb": 2.1, "ram_need": 2.8},
+            {"id": "qwen25_7b", "ollama": "qwen2.5:7b", "name": "Qwen 2.5 7B Instruct", "size_label": "~4,68 GB", "disk_gb": 4.9, "ram_need": 5.8},
+        ]
+
+        if is_mobile:
+            if ram_total < 5.0:
+                tier, tier_label, rec_idx = "ultra_light", "Ultra Ringan (HP RAM Kecil)", 0
+                statuses = ["recommended", "heavy", "unsupported", "unsupported"]
+                reasons = ["Paling pas & stabil di HP RAM < 5 GB.", "Rawan force-close saat RAM penuh.", "Terlalu besar untuk RAM HP ini.", "Tidak didukung di RAM HP ini."]
+            elif ram_total < 10.5:
+                tier, tier_label, rec_idx = "light", "Ringan & Cepat (HP Menengah)", 1
+                statuses = ["compatible", "recommended", "heavy", "unsupported"]
+                reasons = ["Sangat ringan & responsif.", "Keseimbangan terbaik kecepatan vs kualitas.", "Butuh RAM lega; bisa agak lambat/hangat.", "Terlalu berat untuk HP RAM < 11 GB."]
+            elif ram_total < 15.0:
+                tier, tier_label, rec_idx = "balanced", "Seimbang (HP RAM 12 GB)", 2
+                statuses = ["compatible", "compatible", "recommended", "heavy"]
+                reasons = ["Sangat ringan.", "Sangat cepat untuk chat harian.", "Ideal untuk jawaban lebih cerdas & dokumen.", "Bisa berat & boros baterai di CPU HP."]
+            else:
+                tier, tier_label, rec_idx = "pro", "Flagship (HP RAM 16 GB+)", 2
+                statuses = ["compatible", "compatible", "recommended", "compatible"]
+                reasons = ["Sangat ringan.", "Sangat cepat.", "Paling pas & tetap responsif di HP.", "RAM cukup, tapi lambat di CPU HP."]
+        else:
+            if gpu_vram >= 6.0 or (ram_total >= 15.0 and ram_avail >= 6.0):
+                tier, tier_label, rec_idx = "pro", "Pro (RAM 16 GB+ / GPU)", 3
+                statuses = ["compatible", "compatible", "compatible", "recommended"]
+                reasons = ["Sangat ringan.", "Sangat cepat.", "Cepat & hemat RAM.", "Terbaik untuk penalaran & dokumen kompleks."]
+            elif ram_total >= 11.0 or (ram_total >= 7.5 and ram_avail >= 3.8 and cpu_cores >= 6):
+                tier, tier_label, rec_idx = "balanced", "Seimbang (Office & Dokumen)", 2
+                st_7b = "heavy" if ram_total >= 12.0 else "unsupported"
+                statuses = ["compatible", "compatible", "recommended", st_7b]
+                reasons = [
+                    "Sangat ringan & instan.",
+                    "Cepat & hemat RAM.",
+                    "Paling pas untuk analisa stok/kas & draf surat.",
+                    "Bisa jalan tapi lambat di CPU tanpa GPU." if st_7b == "heavy" else "Butuh RAM 16 GB atau GPU VRAM 6 GB+.",
+                ]
+            elif ram_total >= 5.5:
+                tier, tier_label, rec_idx = "light", "Ringan (Laptop 8 GB / CPU)", 1
+                statuses = ["compatible", "recommended", "heavy", "unsupported"]
+                reasons = ["Super ringan & responsif.", "Rekomendasi terbaik agar laptop tetap enteng.", "Bisa jalan tapi RAM akan padat.", "Butuh RAM 16 GB atau GPU VRAM 6 GB+."]
+            else:
+                tier, tier_label, rec_idx = "ultra_light", "Ultra Ringan (RAM Terbatas)", 0
+                statuses = ["recommended", "heavy", "unsupported", "unsupported"]
+                reasons = ["Paling aman & cepat di RAM < 6 GB.", "Agak berat; tutup aplikasi lain dulu.", "Terlalu berat untuk RAM saat ini.", "Butuh RAM 16 GB atau GPU VRAM 6 GB+."]
+
+        rec = specs[rec_idx]
+        models_out = []
+        for idx, sp in enumerate(specs):
+            models_out.append({
+                "id": sp["id"],
+                "ollama": sp["ollama"],
+                "name": sp["name"],
+                "size_label": sp["size_label"],
+                "ram_need_gb": sp["ram_need"],
+                "status": statuses[idx],
+                "reason": reasons[idx],
+            })
+
+        storage_warning = ""
+        if storage_free > 0 and storage_free < rec["disk_gb"] + 0.5:
+            storage_warning = f"Ruang disk bebas tinggal {storage_free} GB (butuh ~{rec['disk_gb']} GB + margin 0,5 GB). Kosongkan storage atau pilih model lebih kecil."
+
+        summary = (
+            f"Dengan RAM {ram_total} GB ({ram_avail} GB bebas) & {cpu_cores} core CPU"
+            + (f" + {hw['gpu_name']}" if gpu_vram > 0 else "")
+            + f", rekomendasi terbaik adalah {rec['name']} ({rec['size_label']})."
+        )
+        return {
+            "ok": True,
+            "device_name": hw["device_name"],
+            "os_label": hw["os_label"],
+            "arch": hw["arch"],
+            "is_mobile": is_mobile,
+            "cpu_cores": cpu_cores,
+            "cpu_name": hw["cpu_name"],
+            "ram_total_gb": ram_total,
+            "ram_avail_gb": ram_avail,
+            "storage_free_gb": storage_free,
+            "gpu_name": hw["gpu_name"],
+            "gpu_vram_gb": gpu_vram,
+            "tier": tier,
+            "tier_label": tier_label,
+            "recommended_gguf_id": rec["id"],
+            "recommended_ollama": rec["ollama"],
+            "recommended_name": rec["name"],
+            "recommended_size_label": rec["size_label"],
+            "summary": summary,
+            "storage_warning": storage_warning,
+            "models": models_out,
+        }
+
     def backend_config_path(self) -> Path:
         return self.base_dir / "models" / "backend_config.json"
 
@@ -1065,18 +1275,32 @@ class LocalRAGIndexer:
 
 OLLAMA_CATALOG: list[dict[str, Any]] = [
     {
+        "name": "qwen2.5:0.5b",
+        "title": "Qwen 2.5 0.5B",
+        "tag": "Ultra Ringan (RAM 4 GB)",
+        "size_label": "~0,40 GB",
+        "desc": "Super ringan & instan di CPU lama atau RAM terbatas (~0,8 GB aktif). Cocok untuk tanya cepat & RAG.",
+    },
+    {
         "name": "qwen2.5:1.5b",
         "title": "Qwen 2.5 1.5B",
         "tag": "Rekomendasi 8GB + Suara",
-        "size_label": "~1,0 GB",
+        "size_label": "~1,04 GB",
         "desc": "Cepat di CPU & hemat RAM. Paling pas untuk Daily Life, Office ringan, dan mode suara di laptop 8 GB.",
     },
     {
         "name": "qwen2.5:3b",
         "title": "Qwen 2.5 3B",
-        "tag": "Lebih Pintar (Office)",
-        "size_label": "~1,9 GB",
-        "desc": "Penalaran, rumus Excel, & draf surat/PO lebih tajam. Masih aman di laptop RAM 8 GB.",
+        "tag": "Seimbang (Office & Dokumen)",
+        "size_label": "~1,96 GB",
+        "desc": "Penalaran, rumus Excel, & draf surat/PO lebih tajam. Ideal untuk RAM 8–12 GB.",
+    },
+    {
+        "name": "qwen2.5:7b",
+        "title": "Qwen 2.5 7B",
+        "tag": "Pro (RAM 16 GB+ / GPU)",
+        "size_label": "~4,68 GB",
+        "desc": "Kualitas paling tinggi untuk dokumen panjang & penalaran kompleks. Disarankan RAM 16 GB+ atau GPU VRAM 6 GB+.",
     },
 ]
 
@@ -2659,12 +2883,26 @@ class OfflineMapManager:
 
 MODEL_CATALOG: list[dict[str, Any]] = [
     {
+        "id": "qwen25_0.5b",
+        "kind": "llm",
+        "name": "Qwen 2.5 0.5B Instruct",
+        "tag": "Ultra Ringan (RAM 4 GB)",
+        "size_label": "~0,40 GB",
+        "desc": "Super ringan & instan (~0,8 GB aktif). Aman di perangkat RAM kecil atau CPU tua.",
+        "files": [
+            {
+                "rel_path": "models/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            }
+        ],
+    },
+    {
         "id": "qwen25_1.5b",
         "kind": "llm",
         "name": "Qwen 2.5 1.5B Instruct",
         "tag": "Rekomendasi 8GB + Suara",
         "size_label": "~1,04 GB",
-        "desc": "Cepat di CPU + hemat RAM (~1,5 GB aktif). Cocok untuk Daily Life, Office ringan, dan mode suara.",
+        "desc": "Cepat di CPU + hemat RAM (~1,6 GB aktif). Cocok untuk Daily Life, Office ringan, dan mode suara.",
         "files": [
             {
                 "rel_path": "models/qwen2.5-1.5b-instruct-q4_k_m.gguf",
@@ -2676,13 +2914,27 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "id": "qwen25_3b",
         "kind": "llm",
         "name": "Qwen 2.5 3B Instruct",
-        "tag": "Lebih Pintar (Office/Dokumen)",
+        "tag": "Seimbang (Office/Dokumen)",
         "size_label": "~1,96 GB",
-        "desc": "Penalaran & draf surat/PO/rumus Excel lebih tajam (~2,8 GB aktif). Aman di laptop RAM 8 GB.",
+        "desc": "Penalaran & draf surat/PO/rumus Excel lebih tajam (~2,8 GB aktif). Ideal untuk RAM 8–12 GB.",
         "files": [
             {
                 "rel_path": "models/qwen2.5-3b-instruct-q4_k_m.gguf",
                 "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+            }
+        ],
+    },
+    {
+        "id": "qwen25_7b",
+        "kind": "llm",
+        "name": "Qwen 2.5 7B Instruct",
+        "tag": "Pro (RAM 16 GB+ / GPU)",
+        "size_label": "~4,68 GB",
+        "desc": "Kualitas terbaik untuk dokumen kompleks (~5,8 GB aktif). Disarankan RAM 16 GB+ atau GPU VRAM 6 GB+.",
+        "files": [
+            {
+                "rel_path": "models/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+                "url": "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
             }
         ],
     },
@@ -3274,6 +3526,7 @@ class AgentApp:
         )
         payload["engines"]["ollama"] = payload["ollama"]["reachable"]
         payload["engines"]["ollama_cli"] = payload["ollama"]["cli_found"]
+        payload["device"] = self.platform.device_check()
         return payload
 
     def apply_backend_config(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -3325,6 +3578,7 @@ class AgentApp:
             "platform": self.platform.platform_key,
             "cpu_count": self.platform.cpu_count,
             "safe_threads": self.platform.safe_threads,
+            "device": self.platform.device_check(),
             "llm": self.llm.status_dict(),
             "voice": self.voice.status_dict(),
             "map": self.maps.info(),
@@ -4320,6 +4574,69 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: var(--surface); border: 1px solid var(--border); color: var(--accent);
   }
 
+  .device-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    gap: 8px;
+    margin: 10px 0 12px;
+  }
+  .dev-stat {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  .dev-stat .ds-lbl { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .dev-stat .ds-val { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-word; }
+  .dev-rec-box {
+    background: var(--accent-soft);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: 12px;
+    padding: 11px 13px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .dev-rec-box strong { display: block; font-size: 13.5px; color: var(--text); }
+  .dev-rec-box span { font-size: 12px; color: var(--muted); }
+  .dev-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #f59e0b;
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 12px;
+    margin-bottom: 10px;
+  }
+  .compat-list { display: flex; flex-direction: column; gap: 6px; }
+  .compat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .compat-row .cr-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .compat-row .cr-sub { font-size: 11.5px; color: var(--muted); }
+  .compat-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 99px;
+    white-space: nowrap;
+  }
+  .compat-badge.recommended { background: rgba(16, 185, 129, 0.18); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.45); }
+  .compat-badge.compatible { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); }
+  .compat-badge.heavy { background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
+  .compat-badge.unsupported { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+
   /* Mobile / Samsung Responsive */
   @media (max-width: 820px) {
     .sidebar {
@@ -4601,10 +4918,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <h2>Models &amp; Setup</h2>
             <p>Pilih mesin AI (Ollama aman untuk Windows 11 Smart App Control) dan unduh model sekali saja untuk dipakai 100% offline.</p>
           </div>
+          <div id="deviceCheckCard" class="card">
+            <div class="card-head">
+              <h3>Device Check &amp; Rekomendasi Model</h3>
+              <button class="btn btn-ghost" onclick="loadDeviceCheck(true)">Cek Ulang</button>
+            </div>
+            <div id="deviceStatsGrid" class="device-grid">
+              <div class="dev-stat"><div class="ds-lbl">Status</div><div class="ds-val">Mendeteksi perangkat...</div></div>
+            </div>
+            <div id="deviceRecBox" class="dev-rec-box" style="display:none">
+              <div style="flex:1;min-width:200px">
+                <strong id="deviceRecTitle">Rekomendasi Model</strong>
+                <span id="deviceRecDesc">-</span>
+              </div>
+              <button id="btnDownloadRec" class="btn btn-accent" onclick="downloadRecommendedModel()">Unduh Rekomendasi</button>
+            </div>
+            <div id="deviceWarnBox" class="dev-warn" style="display:none"></div>
+            <div id="deviceCompatList" class="compat-list"></div>
+          </div>
           <div class="card">
             <div class="card-head">
               <h3>Pembaruan Aplikasi &amp; Changelog</h3>
-              <span id="updVersionPill" class="engine-pill">v0.2.0</span>
+              <span id="updVersionPill" class="engine-pill">v0.3.1</span>
             </div>
             <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -4723,7 +5058,8 @@ const state = {
   mapPin: null,
   mapDrag: null,
   mapInited: false,
-  update: null
+  update: null,
+  device: null
 };
 
 const SPARK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2.5c.6 5.1 3.4 7.9 8.5 8.5-5.1.6-7.9 3.4-8.5 8.5-.6-5.1-3.4-7.9-8.5-8.5 5.1-.6 7.9-3.4 8.5-8.5z"/></svg>';
@@ -4959,6 +5295,7 @@ function renderStatus(data) {
   state.mapInfo = data.map || { available: false };
   state.docsCount = (data.rag && data.rag.docs) ? data.rag.docs.length : 0;
   if (data.update) renderUpdateState(data.update);
+  if (data.device) renderDeviceCheck(data.device);
 
   document.getElementById('btnDaily').classList.toggle('active', state.profile === 'daily_life');
   document.getElementById('btnOffice').classList.toggle('active', state.profile === 'office');
@@ -4996,7 +5333,7 @@ function renderStatus(data) {
   } else if (llm.state === 'missing_model') {
     dot.className = 's-dot warn';
     lbl.textContent = llm.active_backend === 'ollama' ? 'Ollama aktif — pilih model' : 'Model belum terpasang';
-    sub.textContent = 'Klik untuk unduh (~1 GB)';
+    sub.textContent = state.device ? `Saran: ${state.device.recommended_name}` : 'Klik untuk unduh';
     tbMod.textContent = 'Setup Model';
   } else if (llm.state === 'sac_blocked') {
     dot.className = 's-dot err';
@@ -5014,9 +5351,12 @@ function renderStatus(data) {
   const banner = document.getElementById('setupBanner');
   if (llm.state === 'missing_model') {
     banner.style.display = 'flex';
+    const recName = state.device ? state.device.recommended_name : 'Qwen 2.5 1.5B';
+    const recSize = state.device ? state.device.recommended_size_label : '~1,04 GB';
+    const recRam = state.device ? ` (RAM ${state.device.ram_total_gb} GB)` : '';
     document.getElementById('setupBannerText').textContent = llm.active_backend === 'ollama'
-      ? 'Ollama sudah aktif. Unduh qwen2.5:1.5b (~1,0 GB) sekali saja untuk mulai chat 100% offline.'
-      : 'Unduh Qwen 2.5 1.5B (~1,0 GB) sekali saja untuk mulai chat 100% offline.';
+      ? `Ollama aktif. Saran untuk perangkat ini${recRam}: ${recName} (${recSize}).`
+      : `Saran untuk perangkat ini${recRam}: unduh ${recName} (${recSize}) sekali saja untuk AI 100% offline.`;
   } else if (llm.state === 'sac_blocked') {
     banner.style.display = 'flex';
     document.getElementById('setupBannerText').textContent = 'llama-server.exe diblokir Smart App Control. Alihkan ke Ollama (SAC-Safe) di Models & Setup.';
@@ -5583,9 +5923,94 @@ async function loadFiles() {
 }
 
 /* ---- Models & Setup (Ollama SAC-Safe + Option A GGUF Downloader) ---- */
+const COMPAT_LABEL = {
+  recommended: '★ Direkomendasikan',
+  compatible: 'Bisa Jalan',
+  heavy: 'Agak Berat',
+  unsupported: 'Tidak Disarankan'
+};
+
+function getCompatEntry(idOrOllama) {
+  const models = (state.device && state.device.models) ? state.device.models : [];
+  return models.find(m => m.id === idOrOllama || m.ollama === idOrOllama) || null;
+}
+
+function compatBadgeHtml(idOrOllama) {
+  const c = getCompatEntry(idOrOllama);
+  if (!c) return '';
+  const lbl = COMPAT_LABEL[c.status] || c.status;
+  return `<span class="compat-badge ${esc(c.status)}" title="${esc(c.reason || '')}">${esc(lbl)}</span>`;
+}
+
+function renderDeviceCheck(dev) {
+  if (!dev) return;
+  state.device = dev;
+  const stats = document.getElementById('deviceStatsGrid');
+  if (stats) {
+    const gpuTxt = dev.gpu_vram_gb > 0 ? `${dev.gpu_name} (${dev.gpu_vram_gb} GB)` : (dev.gpu_name || 'CPU-only');
+    stats.innerHTML = [
+      ['Perangkat', dev.device_name || dev.os_label || '-'],
+      ['RAM Total / Bebas', `${dev.ram_total_gb} GB / ${dev.ram_avail_gb} GB`],
+      ['CPU', `${dev.cpu_cores} core • ${dev.arch || ''}`],
+      ['Storage Bebas', dev.storage_free_gb ? `${dev.storage_free_gb} GB` : '-'],
+      ['Akselerasi', dev.is_mobile ? 'ARM64 Mobile CPU' : gpuTxt],
+      ['Profil Perangkat', dev.tier_label || '-']
+    ].map(([k, v]) => `<div class="dev-stat"><div class="ds-lbl">${esc(k)}</div><div class="ds-val">${esc(v)}</div></div>`).join('');
+  }
+  const recBox = document.getElementById('deviceRecBox');
+  if (recBox) {
+    recBox.style.display = 'flex';
+    document.getElementById('deviceRecTitle').textContent = `Rekomendasi: ${dev.recommended_name} (${dev.recommended_size_label})`;
+    document.getElementById('deviceRecDesc').textContent = dev.summary || '';
+  }
+  const warnBox = document.getElementById('deviceWarnBox');
+  if (warnBox) {
+    if (dev.storage_warning) {
+      warnBox.style.display = 'block';
+      warnBox.textContent = dev.storage_warning;
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
+  const cList = document.getElementById('deviceCompatList');
+  if (cList) {
+    cList.innerHTML = (dev.models || []).map(m => `
+      <div class="compat-row">
+        <div style="flex:1;min-width:190px">
+          <div class="cr-name">${esc(m.name)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">(${esc(m.size_label)} • ~${m.ram_need_gb} GB RAM)</span></div>
+          <div class="cr-sub">${esc(m.reason || '')}</div>
+        </div>
+        <span class="compat-badge ${esc(m.status)}">${esc(COMPAT_LABEL[m.status] || m.status)}</span>
+      </div>
+    `).join('');
+  }
+}
+
+async function loadDeviceCheck(notify = false) {
+  try {
+    const dev = await api('/api/device');
+    renderDeviceCheck(dev);
+    if (notify) showToast(`Cek selesai — saran: ${dev.recommended_name}`);
+  } catch (e) {
+    if (notify) showToast('Gagal memeriksa spesifikasi perangkat');
+  }
+}
+
+async function downloadRecommendedModel() {
+  if (!state.device) await loadDeviceCheck(false);
+  const dev = state.device;
+  if (!dev) return;
+  if (state.activeBackend === 'ollama') {
+    await pullOllama(dev.recommended_ollama || 'qwen2.5:1.5b');
+  } else {
+    await downloadModel(dev.recommended_gguf_id || 'qwen25_1.5b');
+  }
+}
+
 async function loadModels() {
   try {
     const data = await api('/api/models');
+    if (data.device) renderDeviceCheck(data.device);
     const mode = data.backend_mode || 'auto';
     document.querySelectorAll('#backendSwitch button').forEach(b => {
       b.classList.toggle('active', b.dataset.backend === mode);
@@ -5647,7 +6072,7 @@ async function loadModels() {
           <div class="mc-top">
             <div>
               <h3>${esc(item.title)}</h3>
-              <div class="mc-meta">${esc(item.tag)}</div>
+              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compatBadgeHtml(item.name)}</div>
             </div>
             ${statusBadge}
           </div>
@@ -5685,12 +6110,13 @@ async function loadModels() {
       if (dl.state === 'error' && dl.error) {
         actions += `<span style="font-size:11.5px;color:var(--danger);width:100%">Error: ${esc(dl.error)}</span>`;
       }
+      const compat = item.kind === 'llm' ? compatBadgeHtml(item.id) : '';
       return `
         <div class="model-card ${item.active ? 'active' : ''}">
           <div class="mc-top">
             <div>
               <h3>${esc(item.name)}</h3>
-              <div class="mc-meta">${esc(item.tag)}</div>
+              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compat}</div>
             </div>
             ${statusBadge}
           </div>
@@ -5700,18 +6126,18 @@ async function loadModels() {
         </div>`;
     }).join('');
 
-    // Sync inline banner progress if visible
-    const qOll = (oll.catalog || []).find(i => i.name === 'qwen2.5:1.5b');
-    const qGguf = (data.catalog || []).find(i => i.id === 'qwen25_1.5b');
-    if (qOll && qOll.pull && qOll.pull.state === 'downloading') {
+    // Sync inline banner progress if visible (track whichever model is downloading)
+    const activeOllDl = (oll.catalog || []).find(i => i.pull && i.pull.state === 'downloading');
+    const activeGgufDl = (data.catalog || []).find(i => i.download && i.download.state === 'downloading');
+    if (activeOllDl) {
       document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${qOll.pull.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh qwen2.5:1.5b via Ollama... ${qOll.pull.percent || 0}%`;
+      document.getElementById('setupProgFill').style.width = `${activeOllDl.pull.percent || 0}%`;
+      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeOllDl.name} via Ollama... ${activeOllDl.pull.percent || 0}%`;
       document.getElementById('btnQuickDl').style.display = 'none';
-    } else if (qGguf && qGguf.download && qGguf.download.state === 'downloading') {
+    } else if (activeGgufDl) {
       document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${qGguf.download.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh Qwen 2.5 1.5B... ${qGguf.download.percent || 0}% (${qGguf.download.speed_mbps || 0} MB/s)`;
+      document.getElementById('setupProgFill').style.width = `${activeGgufDl.download.percent || 0}%`;
+      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeGgufDl.name}... ${activeGgufDl.download.percent || 0}% (${activeGgufDl.download.speed_mbps || 0} MB/s)`;
       document.getElementById('btnQuickDl').style.display = 'none';
     }
 
@@ -5767,12 +6193,14 @@ async function downloadModel(id) {
 }
 
 async function quickDownloadDefault() {
+  const recOll = (state.device && state.device.recommended_ollama) ? state.device.recommended_ollama : 'qwen2.5:1.5b';
+  const recGguf = (state.device && state.device.recommended_gguf_id) ? state.device.recommended_gguf_id : 'qwen25_1.5b';
   if (state.activeBackend === 'ollama') {
-    await pullOllama('qwen2.5:1.5b');
+    await pullOllama(recOll);
   } else if (state.llmState === 'sac_blocked') {
     await setBackendMode('ollama');
   } else {
-    await downloadModel('qwen25_1.5b');
+    await downloadModel(recGguf);
   }
   showTab('models');
 }
@@ -6172,6 +6600,10 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None, restart_cb: Any = None)
 
                 if path == "/api/status":
                     self._send_json(HTTPStatus.OK, app.status())
+                    return
+
+                if path == "/api/device":
+                    self._send_json(HTTPStatus.OK, app.platform.device_check())
                     return
 
                 if path == "/api/update/status":

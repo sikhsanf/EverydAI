@@ -961,6 +961,69 @@
     background: var(--surface); border: 1px solid var(--border); color: var(--accent);
   }
 
+  .device-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+    gap: 8px;
+    margin: 10px 0 12px;
+  }
+  .dev-stat {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+  }
+  .dev-stat .ds-lbl { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .dev-stat .ds-val { font-size: 13px; font-weight: 600; color: var(--text); word-break: break-word; }
+  .dev-rec-box {
+    background: var(--accent-soft);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: 12px;
+    padding: 11px 13px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .dev-rec-box strong { display: block; font-size: 13.5px; color: var(--text); }
+  .dev-rec-box span { font-size: 12px; color: var(--muted); }
+  .dev-warn {
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #f59e0b;
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 12px;
+    margin-bottom: 10px;
+  }
+  .compat-list { display: flex; flex-direction: column; gap: 6px; }
+  .compat-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .compat-row .cr-name { font-size: 13px; font-weight: 600; color: var(--text); }
+  .compat-row .cr-sub { font-size: 11.5px; color: var(--muted); }
+  .compat-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 99px;
+    white-space: nowrap;
+  }
+  .compat-badge.recommended { background: rgba(16, 185, 129, 0.18); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.45); }
+  .compat-badge.compatible { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); }
+  .compat-badge.heavy { background: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
+  .compat-badge.unsupported { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
+
   /* Mobile / Samsung Responsive */
   @media (max-width: 820px) {
     .sidebar {
@@ -1015,6 +1078,7 @@
     .page-inner { padding: 14px 12px 24px; }
     .map-wrap { min-height: 360px; }
     .card-head { flex-wrap: wrap; gap: 8px; }
+    .device-grid { grid-template-columns: repeat(2, 1fr); }
   }
 
 </style>
@@ -1278,10 +1342,28 @@
             <h2>Models &amp; Setup</h2>
             <p>Pilih mesin AI (Ollama aman untuk Windows 11 Smart App Control) dan unduh model sekali saja untuk dipakai 100% offline.</p>
           </div>
+          <div id="deviceCheckCard" class="card">
+            <div class="card-head">
+              <h3>Device Check &amp; Rekomendasi Model</h3>
+              <button class="btn btn-ghost" onclick="loadDeviceCheck(true)">Cek Ulang</button>
+            </div>
+            <div id="deviceStatsGrid" class="device-grid">
+              <div class="dev-stat"><div class="ds-lbl">Status</div><div class="ds-val">Mendeteksi perangkat...</div></div>
+            </div>
+            <div id="deviceRecBox" class="dev-rec-box" style="display:none">
+              <div style="flex:1;min-width:200px">
+                <strong id="deviceRecTitle">Rekomendasi Model</strong>
+                <span id="deviceRecDesc">-</span>
+              </div>
+              <button id="btnDownloadRec" class="btn btn-accent" onclick="downloadRecommendedModel()">Unduh Rekomendasi</button>
+            </div>
+            <div id="deviceWarnBox" class="dev-warn" style="display:none"></div>
+            <div id="deviceCompatList" class="compat-list"></div>
+          </div>
           <div class="card">
             <div class="card-head">
               <h3>Pembaruan Aplikasi &amp; Changelog</h3>
-              <span id="updVersionPill" class="engine-pill">v0.2.0</span>
+              <span id="updVersionPill" class="engine-pill">v0.3.1</span>
             </div>
             <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -1400,7 +1482,8 @@ const state = {
   mapPin: null,
   mapDrag: null,
   mapInited: false,
-  update: null
+  update: null,
+  device: null
 };
 
 const SPARK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M12 2.5c.6 5.1 3.4 7.9 8.5 8.5-5.1.6-7.9 3.4-8.5 8.5-.6-5.1-3.4-7.9-8.5-8.5 5.1-.6 7.9-3.4 8.5-8.5z"/></svg>';
@@ -1636,6 +1719,7 @@ function renderStatus(data) {
   state.mapInfo = data.map || { available: false };
   state.docsCount = (data.rag && data.rag.docs) ? data.rag.docs.length : 0;
   if (data.update) renderUpdateState(data.update);
+  if (data.device) renderDeviceCheck(data.device);
 
   document.getElementById('btnDaily').classList.toggle('active', state.profile === 'daily_life');
   document.getElementById('btnOffice').classList.toggle('active', state.profile === 'office');
@@ -1673,7 +1757,7 @@ function renderStatus(data) {
   } else if (llm.state === 'missing_model') {
     dot.className = 's-dot warn';
     lbl.textContent = llm.active_backend === 'ollama' ? 'Ollama aktif — pilih model' : 'Model belum terpasang';
-    sub.textContent = 'Klik untuk unduh (~1 GB)';
+    sub.textContent = state.device ? `Saran: ${state.device.recommended_name}` : 'Klik untuk unduh';
     tbMod.textContent = 'Setup Model';
   } else if (llm.state === 'sac_blocked') {
     dot.className = 's-dot err';
@@ -1691,9 +1775,12 @@ function renderStatus(data) {
   const banner = document.getElementById('setupBanner');
   if (llm.state === 'missing_model') {
     banner.style.display = 'flex';
+    const recName = state.device ? state.device.recommended_name : 'Qwen 2.5 1.5B';
+    const recSize = state.device ? state.device.recommended_size_label : '~1,04 GB';
+    const recRam = state.device ? ` (RAM ${state.device.ram_total_gb} GB)` : '';
     document.getElementById('setupBannerText').textContent = llm.active_backend === 'ollama'
-      ? 'Ollama sudah aktif. Unduh qwen2.5:1.5b (~1,0 GB) sekali saja untuk mulai chat 100% offline.'
-      : 'Unduh Qwen 2.5 1.5B (~1,0 GB) sekali saja untuk mulai chat 100% offline.';
+      ? `Ollama aktif. Saran untuk perangkat ini${recRam}: ${recName} (${recSize}).`
+      : `Saran untuk perangkat ini${recRam}: unduh ${recName} (${recSize}) sekali saja untuk AI 100% offline.`;
   } else if (llm.state === 'sac_blocked') {
     banner.style.display = 'flex';
     document.getElementById('setupBannerText').textContent = 'llama-server.exe diblokir Smart App Control. Alihkan ke Ollama (SAC-Safe) di Models & Setup.';
@@ -2260,9 +2347,94 @@ async function loadFiles() {
 }
 
 /* ---- Models & Setup (Ollama SAC-Safe + Option A GGUF Downloader) ---- */
+const COMPAT_LABEL = {
+  recommended: '★ Direkomendasikan',
+  compatible: 'Bisa Jalan',
+  heavy: 'Agak Berat',
+  unsupported: 'Tidak Disarankan'
+};
+
+function getCompatEntry(idOrOllama) {
+  const models = (state.device && state.device.models) ? state.device.models : [];
+  return models.find(m => m.id === idOrOllama || m.ollama === idOrOllama) || null;
+}
+
+function compatBadgeHtml(idOrOllama) {
+  const c = getCompatEntry(idOrOllama);
+  if (!c) return '';
+  const lbl = COMPAT_LABEL[c.status] || c.status;
+  return `<span class="compat-badge ${esc(c.status)}" title="${esc(c.reason || '')}">${esc(lbl)}</span>`;
+}
+
+function renderDeviceCheck(dev) {
+  if (!dev) return;
+  state.device = dev;
+  const stats = document.getElementById('deviceStatsGrid');
+  if (stats) {
+    const gpuTxt = dev.gpu_vram_gb > 0 ? `${dev.gpu_name} (${dev.gpu_vram_gb} GB)` : (dev.gpu_name || 'CPU-only');
+    stats.innerHTML = [
+      ['Perangkat', dev.device_name || dev.os_label || '-'],
+      ['RAM Total / Bebas', `${dev.ram_total_gb} GB / ${dev.ram_avail_gb} GB`],
+      ['CPU', `${dev.cpu_cores} core • ${dev.arch || ''}`],
+      ['Storage Bebas', dev.storage_free_gb ? `${dev.storage_free_gb} GB` : '-'],
+      ['Akselerasi', dev.is_mobile ? 'ARM64 Mobile CPU' : gpuTxt],
+      ['Profil Perangkat', dev.tier_label || '-']
+    ].map(([k, v]) => `<div class="dev-stat"><div class="ds-lbl">${esc(k)}</div><div class="ds-val">${esc(v)}</div></div>`).join('');
+  }
+  const recBox = document.getElementById('deviceRecBox');
+  if (recBox) {
+    recBox.style.display = 'flex';
+    document.getElementById('deviceRecTitle').textContent = `Rekomendasi: ${dev.recommended_name} (${dev.recommended_size_label})`;
+    document.getElementById('deviceRecDesc').textContent = dev.summary || '';
+  }
+  const warnBox = document.getElementById('deviceWarnBox');
+  if (warnBox) {
+    if (dev.storage_warning) {
+      warnBox.style.display = 'block';
+      warnBox.textContent = dev.storage_warning;
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
+  const cList = document.getElementById('deviceCompatList');
+  if (cList) {
+    cList.innerHTML = (dev.models || []).map(m => `
+      <div class="compat-row">
+        <div style="flex:1;min-width:190px">
+          <div class="cr-name">${esc(m.name)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">(${esc(m.size_label)} • ~${m.ram_need_gb} GB RAM)</span></div>
+          <div class="cr-sub">${esc(m.reason || '')}</div>
+        </div>
+        <span class="compat-badge ${esc(m.status)}">${esc(COMPAT_LABEL[m.status] || m.status)}</span>
+      </div>
+    `).join('');
+  }
+}
+
+async function loadDeviceCheck(notify = false) {
+  try {
+    const dev = await api('/api/device');
+    renderDeviceCheck(dev);
+    if (notify) showToast(`Cek selesai — saran: ${dev.recommended_name}`);
+  } catch (e) {
+    if (notify) showToast('Gagal memeriksa spesifikasi perangkat');
+  }
+}
+
+async function downloadRecommendedModel() {
+  if (!state.device) await loadDeviceCheck(false);
+  const dev = state.device;
+  if (!dev) return;
+  if (state.activeBackend === 'ollama') {
+    await pullOllama(dev.recommended_ollama || 'qwen2.5:1.5b');
+  } else {
+    await downloadModel(dev.recommended_gguf_id || 'qwen25_1.5b');
+  }
+}
+
 async function loadModels() {
   try {
     const data = await api('/api/models');
+    if (data.device) renderDeviceCheck(data.device);
     const mode = data.backend_mode || 'auto';
     document.querySelectorAll('#backendSwitch button').forEach(b => {
       b.classList.toggle('active', b.dataset.backend === mode);
@@ -2324,7 +2496,7 @@ async function loadModels() {
           <div class="mc-top">
             <div>
               <h3>${esc(item.title)}</h3>
-              <div class="mc-meta">${esc(item.tag)}</div>
+              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compatBadgeHtml(item.name)}</div>
             </div>
             ${statusBadge}
           </div>
@@ -2362,12 +2534,13 @@ async function loadModels() {
       if (dl.state === 'error' && dl.error) {
         actions += `<span style="font-size:11.5px;color:var(--danger);width:100%">Error: ${esc(dl.error)}</span>`;
       }
+      const compat = item.kind === 'llm' ? compatBadgeHtml(item.id) : '';
       return `
         <div class="model-card ${item.active ? 'active' : ''}">
           <div class="mc-top">
             <div>
               <h3>${esc(item.name)}</h3>
-              <div class="mc-meta">${esc(item.tag)}</div>
+              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compat}</div>
             </div>
             ${statusBadge}
           </div>
@@ -2377,18 +2550,18 @@ async function loadModels() {
         </div>`;
     }).join('');
 
-    // Sync inline banner progress if visible
-    const qOll = (oll.catalog || []).find(i => i.name === 'qwen2.5:1.5b');
-    const qGguf = (data.catalog || []).find(i => i.id === 'qwen25_1.5b');
-    if (qOll && qOll.pull && qOll.pull.state === 'downloading') {
+    // Sync inline banner progress if visible (track whichever model is downloading)
+    const activeOllDl = (oll.catalog || []).find(i => i.pull && i.pull.state === 'downloading');
+    const activeGgufDl = (data.catalog || []).find(i => i.download && i.download.state === 'downloading');
+    if (activeOllDl) {
       document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${qOll.pull.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh qwen2.5:1.5b via Ollama... ${qOll.pull.percent || 0}%`;
+      document.getElementById('setupProgFill').style.width = `${activeOllDl.pull.percent || 0}%`;
+      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeOllDl.name} via Ollama... ${activeOllDl.pull.percent || 0}%`;
       document.getElementById('btnQuickDl').style.display = 'none';
-    } else if (qGguf && qGguf.download && qGguf.download.state === 'downloading') {
+    } else if (activeGgufDl) {
       document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${qGguf.download.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh Qwen 2.5 1.5B... ${qGguf.download.percent || 0}% (${qGguf.download.speed_mbps || 0} MB/s)`;
+      document.getElementById('setupProgFill').style.width = `${activeGgufDl.download.percent || 0}%`;
+      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeGgufDl.name}... ${activeGgufDl.download.percent || 0}% (${activeGgufDl.download.speed_mbps || 0} MB/s)`;
       document.getElementById('btnQuickDl').style.display = 'none';
     }
 
@@ -2444,12 +2617,14 @@ async function downloadModel(id) {
 }
 
 async function quickDownloadDefault() {
+  const recOll = (state.device && state.device.recommended_ollama) ? state.device.recommended_ollama : 'qwen2.5:1.5b';
+  const recGguf = (state.device && state.device.recommended_gguf_id) ? state.device.recommended_gguf_id : 'qwen25_1.5b';
   if (state.activeBackend === 'ollama') {
-    await pullOllama('qwen2.5:1.5b');
+    await pullOllama(recOll);
   } else if (state.llmState === 'sac_blocked') {
     await setBackendMode('ollama');
   } else {
-    await downloadModel('qwen25_1.5b');
+    await downloadModel(recGguf);
   }
   showTab('models');
 }

@@ -198,9 +198,9 @@ def run_http_tests() -> None:
         # Verify /api/models catalog endpoint (Option A downloader)
         code, mbody, _ = http_get("/api/models")
         mdata = json.loads(mbody)
-        assert code == 200 and mdata["ok"] and len(mdata["catalog"]) == 4, mdata
+        assert code == 200 and mdata["ok"] and len(mdata["catalog"]) == 6, mdata
         ids = {item["id"] for item in mdata["catalog"]}
-        assert {"qwen25_1.5b", "qwen25_3b", "whisper_base", "piper_id"} == ids, ids
+        assert {"qwen25_0.5b", "qwen25_1.5b", "qwen25_3b", "qwen25_7b", "whisper_base", "piper_id"} == ids, ids
 
         # Verify standalone desktop window helpers exist and --browser-tab parses
         assert callable(agent_app.find_app_browser) and callable(agent_app.open_desktop_window)
@@ -211,6 +211,15 @@ def run_http_tests() -> None:
         code, body, _ = http_get("/api/status")
         st = json.loads(body)
         assert code == 200 and st["brand"] == "EverydAI" and st["profile"] == "daily_life" and st["llm"]["state"] == "mock", st
+        assert "device" in st and st["device"]["ram_total_gb"] > 0 and len(st["device"]["models"]) == 4, st.get("device")
+
+        # Device check endpoint
+        code, body, _ = http_get("/api/device")
+        dev = json.loads(body)
+        assert code == 200 and dev["ok"] is True and dev["cpu_cores"] >= 1, dev
+        assert dev["recommended_gguf_id"] in {"qwen25_0.5b", "qwen25_1.5b", "qwen25_3b", "qwen25_7b"}, dev
+        assert dev["recommended_ollama"] in {"qwen2.5:0.5b", "qwen2.5:1.5b", "qwen2.5:3b", "qwen2.5:7b"}, dev
+        assert len(dev["models"]) == 4 and any(m["status"] == "recommended" for m in dev["models"]), dev
 
         # Switch profile -> office
         code, body, _ = http_req("POST", "/api/switch", {"profile": "office"})

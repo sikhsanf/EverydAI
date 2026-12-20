@@ -1,5 +1,11 @@
 # Changelog EverydAI
 
+## v0.3.1 (2026-12-20)
+- **Device Check & Rekomendasi Model LLM (Windows & Android):** Otomatis membaca spesifikasi perangkat (RAM total & bebas, CPU cores, GPU/VRAM di Windows, storage bebas) dan langsung memberi saran model paling pas plus badge kecocokan tiap model (`★ Direkomendasikan` / `Bisa Jalan` / `Agak Berat` / `Tidak Disarankan`).
+- **Katalog 4 Tier Qwen 2.5:** Tambahan opsi **Qwen 2.5 0.5B** (~0,40 GB, untuk perangkat RAM terbatas) dan **Qwen 2.5 7B** (~4,68 GB, untuk PC/laptop RAM 16 GB+ atau GPU VRAM 6 GB+), di samping **1.5B** dan **3B**.
+- **1-Klik Unduh Rekomendasi:** Tombol **"Unduh Rekomendasi"** di tab Models & Setup dan banner awal langsung mengunduh model yang paling cocok untuk perangkat kamu.
+- **CLI Device Check:** `setup_everydai.py` kini menampilkan ringkasan `[DEVICE]` beserta saran model (dan mendukung `--model auto`).
+
 ## v0.3.0 (2026-12-20)
 - **Mesin AI Bawaan di Android APK (`llama.cpp` ARM64):** APK sekarang sudah menyertakan engine `llama-server` native (`arm64-v8a`), jadi **tidak perlu Termux dan tidak perlu Ollama** di HP Samsung.
 - **1-Klik Download Qwen 2.5 di Dalam APK:** Begitu aplikasi dibuka, cukup klik **"Unduh Sekarang"** untuk menarik `Qwen 2.5 1.5B` (~1,04 GB) atau `Qwen 2.5 3B` (~1,96 GB) dengan progress bar real-time, dukungan Cancel, dan otomatis langsung aktif offline.
