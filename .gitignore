@@ -32,3 +32,10 @@ bin/win-x64/piper/
 app_window_profile/
 output/*
 !output/.gitkeep
+
+# Android build artifacts
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.apk

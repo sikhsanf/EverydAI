@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.everydai.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.everydai.app"
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName "0.2.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    aaptOptions {
+        noCompress "html", "md", "csv", "txt", "json"
+    }
+}
+
+dependencies {
+}

@@ -1,0 +1,9 @@
+sku,nama_barang,kategori,stok,min_stok,satuan,harga_beli,harga_jual,supplier
+BRG-001,Kertas HVS A4 80gr,ATK,4,10,rim,46000,58000,CV Sinar Kertas
+BRG-002,Tinta Printer Hitam 100ml,ATK,3,5,botol,28000,45000,PT Warna Jaya
+BRG-003,Lakban Bening 48mm,Packing,25,12,roll,9500,15000,UD Packindo
+BRG-004,Plastik Bubble Wrap 125cm,Packing,2,6,roll,145000,190000,UD Packindo
+BRG-005,Beras Premium 5kg,Sembako,18,8,sak,68000,79000,Koperasi Pangan
+BRG-006,Minyak Goreng 2L,Sembako,5,10,pouch,31000,37000,Distributor Makmur
+BRG-007,Karton Box Polos 30x20x15,Packing,40,20,pcs,4200,7000,UD Packindo
+BRG-008,Kopi Bubuk Robusta 250g,Minuman,14,6,pack,24000,35000,Roastery Nusantara
