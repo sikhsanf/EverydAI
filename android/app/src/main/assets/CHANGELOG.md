@@ -1,5 +1,10 @@
 # Changelog EverydAI
 
+## v0.3.0 (2026-12-20)
+- **Mesin AI Bawaan di Android APK (`llama.cpp` ARM64):** APK sekarang sudah menyertakan engine `llama-server` native (`arm64-v8a`), jadi **tidak perlu Termux dan tidak perlu Ollama** di HP Samsung.
+- **1-Klik Download Qwen 2.5 di Dalam APK:** Begitu aplikasi dibuka, cukup klik **"Unduh Sekarang"** untuk menarik `Qwen 2.5 1.5B` (~1,04 GB) atau `Qwen 2.5 3B` (~1,96 GB) dengan progress bar real-time, dukungan Cancel, dan otomatis langsung aktif offline.
+- **Offline Fallback Tetap Siap:** Sebelum model selesai diunduh, mode **Offline RAG & CSV** tetap bisa langsung menjawab dari dokumen lokal & analisa CSV.
+
 ## v0.2.0 (2026-12-19)
 - **Cek & Install Update 1-Klik:** Cek pembaruan langsung dari repo GitHub `sikhsanf/EverydAI` dan install dengan 1–2 klik tanpa menimpa model, binary, atau dokumen toko/pribadi kamu.
 - **Changelog di Dalam Aplikasi:** Tambahan menu & modal Changelog di topbar dan tab Models & Setup agar perubahan tiap versi selalu terlihat (bisa dibaca offline).

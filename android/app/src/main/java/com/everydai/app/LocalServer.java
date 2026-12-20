@@ -33,25 +33,86 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Pure-Java embedded HTTP/1.1 server running locally on 127.0.0.1 inside the Android app.
- * Serves the responsive EverydAI Web UI plus offline RAG, CSV analysis, reminders, alerts,
- * changelog, and optional Ollama API forwarding (when Ollama is reachable).
+ * Features:
+ * - Built-in native arm64-v8a llama-server launcher (libllama_server.so) on port 8081
+ * - 1-click HuggingFace GGUF downloader (Qwen 2.5 1.5B / 3B) with progress, cancel, auto-start
+ * - Optional Ollama forwarding (when Ollama is reachable)
+ * - Zero-setup Offline RAG & CSV Engine fallback
  */
 public class LocalServer {
     private static final int PREFERRED_PORT = 3000;
+    private static final int LLAMA_PORT = 8081;
+    private static final String DEFAULT_VERSION = "0.3.0";
+
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini", "itu",
             "bagaimana", "gimana", "cara", "caranya", "saya", "aku", "kamu", "bisa",
-            "ada", "ga", "gak", "tidak", "kalau", "kalo", "atau", "nya", "di", "pada",
+            "ada", "ga", "gak", "tidak", "kalau", "kalo", "atau", "nya", "pada",
             "berapa", "tolong", "dong", "ya", "nih", "buat", "buatkan", "cek", "lihat",
             "tentang", "saat", "jika", "bila", "juga", "aja", "saja", "is", "the", "of"
     ));
 
+    private static class ModelSpec {
+        final String id;
+        final String name;
+        final String tag;
+        final String sizeLabel;
+        final String desc;
+        final String filename;
+        final String url;
+
+        ModelSpec(String id, String name, String tag, String sizeLabel, String desc, String filename, String url) {
+            this.id = id;
+            this.name = name;
+            this.tag = tag;
+            this.sizeLabel = sizeLabel;
+            this.desc = desc;
+            this.filename = filename;
+            this.url = url;
+        }
+    }
+
+    private static class DownloadState {
+        volatile String state = "idle"; // idle, downloading, done, error, cancelled
+        volatile long downloadedBytes = 0;
+        volatile long totalBytes = 0;
+        volatile int percent = 0;
+        volatile double speedMbps = 0;
+        volatile String error = "";
+        final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+    }
+
+    private static final List<ModelSpec> MODEL_CATALOG = Arrays.asList(
+            new ModelSpec(
+                    "qwen25_1.5b",
+                    "Qwen 2.5 1.5B Instruct",
+                    "Rekomendasi HP & Offline Cepat",
+                    "~1,04 GB",
+                    "Cepat di CPU ARM64 + hemat RAM (~1,5 GB aktif). Cocok untuk Daily Life & Office ringan di HP.",
+                    "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                    "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+            ),
+            new ModelSpec(
+                    "qwen25_3b",
+                    "Qwen 2.5 3B Instruct",
+                    "Lebih Pintar (RAM 8 GB+)",
+                    "~1,96 GB",
+                    "Penalaran & draf surat/PO/rumus Excel lebih tajam (~2,8 GB aktif). Direkomendasikan untuk HP RAM 8–12 GB.",
+                    "qwen2.5-3b-instruct-q4_k_m.gguf",
+                    "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+            )
+    );
+
     private final File baseDir;
+    private final File nativeLibDir;
+    private final File modelsDir;
     private final String indexHtml;
     private final Runnable onShutdown;
 
@@ -64,14 +125,169 @@ public class LocalServer {
     private volatile String backendMode = "auto";
     private volatile String ollamaUrl = "http://127.0.0.1:11434";
     private volatile String ollamaModel = "qwen2.5:1.5b";
+    private volatile String activeModelFile = "";
+    private volatile String llamaState = "stopped"; // stopped, starting, ready, error
+    private volatile String llamaDetail = "";
+    private Process llamaProcess;
+    private final Object llamaLock = new Object();
+
+    private final ConcurrentHashMap<String, DownloadState> dlStates = new ConcurrentHashMap<>();
     private final Set<String> dismissedAlerts = Collections.synchronizedSet(new HashSet<>());
     private final JSONArray tasks = new JSONArray();
 
-    public LocalServer(File baseDir, String indexHtml, Runnable onShutdown) {
+    public LocalServer(File baseDir, File nativeLibDir, String indexHtml, Runnable onShutdown) {
         this.baseDir = baseDir;
+        this.nativeLibDir = nativeLibDir;
+        this.modelsDir = new File(baseDir, "models");
+        this.modelsDir.mkdirs();
         this.indexHtml = indexHtml;
         this.onShutdown = onShutdown;
         loadConfig();
+        autoStartExistingModel();
+    }
+
+    private File llamaBinary() {
+        return new File(nativeLibDir, "libllama_server.so");
+    }
+
+    private boolean hasLlamaBinary() {
+        File bin = llamaBinary();
+        return bin.isFile() && bin.canExecute();
+    }
+
+    private List<File> listInstalledGgufs() {
+        List<File> out = new ArrayList<>();
+        File[] files = modelsDir.listFiles();
+        if (files == null) return out;
+        for (File f : files) {
+            if (f.isFile() && f.getName().toLowerCase(Locale.ROOT).endsWith(".gguf") && f.length() > 10 * 1024 * 1024) {
+                out.add(f);
+            }
+        }
+        out.sort(Comparator.comparing(File::getName));
+        return out;
+    }
+
+    private void autoStartExistingModel() {
+        if (!hasLlamaBinary()) return;
+        File chosen = null;
+        if (!activeModelFile.isEmpty()) {
+            File cand = new File(modelsDir, activeModelFile);
+            if (cand.isFile() && cand.length() > 10 * 1024 * 1024) chosen = cand;
+        }
+        if (chosen == null) {
+            List<File> installed = listInstalledGgufs();
+            if (!installed.isEmpty()) chosen = installed.get(0);
+        }
+        if (chosen != null) {
+            final File toStart = chosen;
+            activeModelFile = toStart.getName();
+            new Thread(() -> startLlamaServer(toStart), "EverydAI-LlamaBoot").start();
+        }
+    }
+
+    private void startLlamaServer(File modelFile) {
+        synchronized (llamaLock) {
+            stopLlamaServerLocked();
+            File bin = llamaBinary();
+            if (!bin.isFile()) {
+                llamaState = "error";
+                llamaDetail = "Binary libllama_server.so tidak ditemukan.";
+                return;
+            }
+            if (!modelFile.isFile()) {
+                llamaState = "error";
+                llamaDetail = "File model tidak ditemukan: " + modelFile.getName();
+                return;
+            }
+            int threads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2));
+            llamaState = "starting";
+            llamaDetail = "Memuat " + modelFile.getName() + " (" + threads + " threads)...";
+            try {
+                ProcessBuilder pb = new ProcessBuilder(
+                        bin.getAbsolutePath(),
+                        "-m", modelFile.getAbsolutePath(),
+                        "--host", "127.0.0.1",
+                        "--port", String.valueOf(LLAMA_PORT),
+                        "-c", "2048",
+                        "-t", String.valueOf(threads),
+                        "-np", "1"
+                );
+                pb.directory(baseDir);
+                Map<String, String> env = pb.environment();
+                env.put("LD_LIBRARY_PATH", nativeLibDir.getAbsolutePath());
+                pb.redirectErrorStream(true);
+                llamaProcess = pb.start();
+                activeModelFile = modelFile.getName();
+                saveConfig();
+
+                // Drain stdout so subprocess never blocks on pipe buffer
+                final Process p = llamaProcess;
+                Thread drain = new Thread(() -> {
+                    try (InputStream is = p.getInputStream()) {
+                        byte[] buf = new byte[4096];
+                        while (is.read(buf) != -1) {
+                            // discard
+                        }
+                    } catch (IOException ignored) {}
+                }, "EverydAI-LlamaLog");
+                drain.setDaemon(true);
+                drain.start();
+            } catch (Exception e) {
+                llamaState = "error";
+                llamaDetail = "Gagal menjalankan llama-server: " + e.getMessage();
+                return;
+            }
+        }
+
+        // Poll health endpoint up to 90s
+        long deadline = System.currentTimeMillis() + 90_000L;
+        while (System.currentTimeMillis() < deadline && running) {
+            if (isLlamaHealthy(800)) {
+                llamaState = "ready";
+                llamaDetail = "Model lokal aktif (100% offline di HP)";
+                return;
+            }
+            synchronized (llamaLock) {
+                if (llamaProcess == null || !llamaProcess.isAlive()) {
+                    llamaState = "error";
+                    llamaDetail = "llama-server berhenti saat memuat model (cek RAM tersedia).";
+                    return;
+                }
+            }
+            try { Thread.sleep(600); } catch (InterruptedException ignored) { break; }
+        }
+        if (isLlamaHealthy(800)) {
+            llamaState = "ready";
+            llamaDetail = "Model lokal aktif (100% offline di HP)";
+        } else if ("starting".equals(llamaState)) {
+            llamaState = "error";
+            llamaDetail = "Timeout memuat model ke RAM.";
+        }
+    }
+
+    private void stopLlamaServerLocked() {
+        if (llamaProcess != null) {
+            try { llamaProcess.destroy(); } catch (Exception ignored) {}
+            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+            try { if (llamaProcess.isAlive()) llamaProcess.destroyForcibly(); } catch (Exception ignored) {}
+            llamaProcess = null;
+        }
+        if (!"stopped".equals(llamaState)) llamaState = "stopped";
+    }
+
+    private boolean isLlamaHealthy(int timeoutMs) {
+        try {
+            URL u = new URL("http://127.0.0.1:" + LLAMA_PORT + "/health");
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            int code = conn.getResponseCode();
+            conn.disconnect();
+            return code == 200;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public int start() throws IOException {
@@ -100,6 +316,10 @@ public class LocalServer {
 
     public void stop() {
         running = false;
+        synchronized (llamaLock) {
+            stopLlamaServerLocked();
+        }
+        for (DownloadState ds : dlStates.values()) ds.cancelFlag.set(true);
         if (serverSocket != null) {
             try { serverSocket.close(); } catch (IOException ignored) {}
         }
@@ -108,12 +328,8 @@ public class LocalServer {
         }
     }
 
-    public int getPort() {
-        return port;
-    }
-
     private void loadConfig() {
-        File cfg = new File(baseDir, "models/backend_config.json");
+        File cfg = new File(modelsDir, "backend_config.json");
         if (!cfg.isFile()) return;
         try {
             JSONObject obj = new JSONObject(readFile(cfg));
@@ -123,17 +339,20 @@ public class LocalServer {
             if (!u.isEmpty()) ollamaUrl = normalizeUrl(u);
             String m = obj.optString("ollama_model", "").trim();
             if (!m.isEmpty()) ollamaModel = m;
+            String am = obj.optString("active_model_file", "").trim();
+            if (!am.isEmpty()) activeModelFile = am;
         } catch (Exception ignored) {}
     }
 
     private void saveConfig() {
-        File cfg = new File(baseDir, "models/backend_config.json");
+        File cfg = new File(modelsDir, "backend_config.json");
         try {
-            cfg.getParentFile().mkdirs();
+            modelsDir.mkdirs();
             JSONObject obj = new JSONObject();
             obj.put("backend", backendMode);
             obj.put("ollama_url", ollamaUrl);
             obj.put("ollama_model", ollamaModel);
+            obj.put("active_model_file", activeModelFile);
             writeFile(cfg, obj.toString(2));
         } catch (Exception ignored) {}
     }
@@ -145,9 +364,138 @@ public class LocalServer {
         return u;
     }
 
+    private ModelSpec findSpecById(String id) {
+        for (ModelSpec s : MODEL_CATALOG) {
+            if (s.id.equals(id)) return s;
+        }
+        return null;
+    }
+
+    private JSONObject startModelDownload(String modelId) throws Exception {
+        ModelSpec spec = findSpecById(modelId);
+        if (spec == null) {
+            return new JSONObject().put("ok", false).put("error", "Model tidak dikenal: " + modelId);
+        }
+        DownloadState cur = dlStates.computeIfAbsent(modelId, k -> new DownloadState());
+        if ("downloading".equals(cur.state)) {
+            return new JSONObject().put("ok", true).put("id", modelId).put("state", "downloading");
+        }
+        cur.cancelFlag.set(false);
+        cur.state = "downloading";
+        cur.error = "";
+        cur.downloadedBytes = 0;
+        cur.totalBytes = 0;
+        cur.percent = 0;
+        cur.speedMbps = 0;
+
+        Thread t = new Thread(() -> downloadWorker(spec, cur), "EverydAI-DL-" + modelId);
+        t.setDaemon(true);
+        t.start();
+        return new JSONObject().put("ok", true).put("id", modelId).put("state", "downloading");
+    }
+
+    private void downloadWorker(ModelSpec spec, DownloadState ds) {
+        File target = new File(modelsDir, spec.filename);
+        File part = new File(modelsDir, spec.filename + ".part");
+        HttpURLConnection conn = null;
+        try {
+            modelsDir.mkdirs();
+            long resumeFrom = part.isFile() ? part.length() : 0;
+
+            String currentUrl = spec.url;
+            int redirects = 0;
+            while (true) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "EverydAI-Android/0.3.0");
+                if (resumeFrom > 0 && redirects == 0) {
+                    conn.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.isEmpty() || redirects++ >= 8) {
+                        throw new IOException("Terlalu banyak redirect saat mengunduh model.");
+                    }
+                    if (loc.startsWith("/")) {
+                        URL base = new URL(currentUrl);
+                        currentUrl = base.getProtocol() + "://" + base.getHost() + loc;
+                    } else {
+                        currentUrl = loc;
+                    }
+                    continue;
+                }
+                if (code == 200) {
+                    resumeFrom = 0;
+                    long len = conn.getContentLengthLong();
+                    ds.totalBytes = len > 0 ? len : 0;
+                } else if (code == 206) {
+                    long len = conn.getContentLengthLong();
+                    ds.totalBytes = len > 0 ? resumeFrom + len : 0;
+                } else {
+                    throw new IOException("HTTP " + code + " dari server model.");
+                }
+                break;
+            }
+
+            ds.downloadedBytes = resumeFrom;
+            long startedAt = System.currentTimeMillis();
+            long sessionBytes = 0;
+
+            try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                 FileOutputStream fos = new FileOutputStream(part, resumeFrom > 0)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                long lastTick = System.currentTimeMillis();
+                while ((n = is.read(buf)) != -1) {
+                    if (ds.cancelFlag.get() || !running) {
+                        ds.state = "cancelled";
+                        return;
+                    }
+                    fos.write(buf, 0, n);
+                    resumeFrom += n;
+                    sessionBytes += n;
+                    ds.downloadedBytes = resumeFrom;
+                    long now = System.currentTimeMillis();
+                    if (now - lastTick >= 200) {
+                        double elapsedSec = Math.max(0.1, (now - startedAt) / 1000.0);
+                        ds.speedMbps = Math.round(((sessionBytes / (1024.0 * 1024.0)) / elapsedSec) * 10.0) / 10.0;
+                        if (ds.totalBytes > 0) {
+                            ds.percent = (int) Math.min(99, (resumeFrom * 100L) / ds.totalBytes);
+                        }
+                        lastTick = now;
+                    }
+                }
+            }
+
+            if (target.exists()) target.delete();
+            if (!part.renameTo(target)) {
+                throw new IOException("Gagal memindahkan file model hasil unduhan.");
+            }
+            ds.percent = 100;
+            ds.state = "done";
+            activeModelFile = spec.filename;
+            backendMode = "llama";
+            saveConfig();
+            startLlamaServer(target);
+        } catch (Exception e) {
+            if (ds.cancelFlag.get()) {
+                ds.state = "cancelled";
+            } else {
+                ds.state = "error";
+                ds.error = e.getMessage() != null ? e.getMessage() : e.toString();
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private void handleClient(Socket sock) {
         try {
-            sock.setSoTimeout(30000);
+            sock.setSoTimeout(120000);
             InputStream in = new BufferedInputStream(sock.getInputStream());
             OutputStream out = sock.getOutputStream();
 
@@ -306,6 +654,32 @@ public class LocalServer {
                 sendJson(out, 200, handleChat(msg, ragOn, req.optJSONArray("history")));
                 return;
             }
+            if ("/api/models/download".equals(path)) {
+                String id = req.optString("id", "").trim();
+                sendJson(out, 200, startModelDownload(id));
+                return;
+            }
+            if ("/api/models/cancel".equals(path)) {
+                String id = req.optString("id", "").trim();
+                DownloadState ds = dlStates.get(id);
+                if (ds != null) ds.cancelFlag.set(true);
+                sendJson(out, 200, new JSONObject().put("ok", true));
+                return;
+            }
+            if ("/api/models/select".equals(path)) {
+                String fname = new File(req.optString("filename", "")).getName();
+                File target = new File(modelsDir, fname);
+                if (!target.isFile()) {
+                    sendJson(out, 404, new JSONObject().put("ok", false).put("error", "Model belum terpasang: " + fname));
+                    return;
+                }
+                activeModelFile = fname;
+                backendMode = "llama";
+                saveConfig();
+                new Thread(() -> startLlamaServer(target), "EverydAI-LlamaSwitch").start();
+                sendJson(out, 200, new JSONObject().put("ok", true).put("active_model", fname).put("llm", buildLlmStatus()));
+                return;
+            }
             if ("/api/search".equals(path)) {
                 String q = req.optString("query", "").trim();
                 JSONArray hits = searchDocs(activeProfile, q, 6);
@@ -362,6 +736,7 @@ public class LocalServer {
                     ollamaModel = req.optString("ollama_model").trim();
                 }
                 saveConfig();
+                if ("llama".equals(backendMode)) autoStartExistingModel();
                 sendJson(out, 200, new JSONObject()
                         .put("ok", true)
                         .put("llm", buildLlmStatus())
@@ -383,7 +758,7 @@ public class LocalServer {
                 return;
             }
             if ("/api/voice/transcribe".equals(path)) {
-                sendJson(out, 200, new JSONObject().put("ok", false).put("error", "Whisper lokal belum dibundle di APK ringan."));
+                sendJson(out, 200, new JSONObject().put("ok", false).put("error", "Whisper lokal belum dibundle di APK ini."));
                 return;
             }
             if ("/api/shutdown".equals(path)) {
@@ -459,21 +834,35 @@ public class LocalServer {
             ragCtx.append(h.optString("content")).append("\n");
         }
 
-        // 3. Try Ollama if reachable
-        List<String> ollamaModels = fetchOllamaTags(1200);
-        if (ollamaModels != null && !ollamaModels.isEmpty()) {
-            String modelToUse = ollamaModels.contains(ollamaModel) ? ollamaModel : ollamaModels.get(0);
-            String ollamaReply = callOllamaChat(modelToUse, message, history, ragCtx.toString(), csvToolResult);
-            if (ollamaReply != null && !ollamaReply.trim().isEmpty()) {
+        // 3. Priority 1: Built-in llama-server (arm64-v8a, 100% offline on phone!)
+        if (!"ollama".equals(backendMode) && "ready".equals(llamaState) && isLlamaHealthy(500)) {
+            String llamaReply = callLlamaChat(message, history, ragCtx.toString(), csvToolResult);
+            if (llamaReply != null && !llamaReply.trim().isEmpty()) {
                 return resp.put("ok", true)
-                        .put("reply", ollamaReply.trim())
+                        .put("reply", llamaReply.trim())
                         .put("citations", citations)
                         .put("tools", toolsUsed)
-                        .put("engine", "ollama:" + modelToUse);
+                        .put("engine", "llama:" + activeModelFile);
             }
         }
 
-        // 4. Built-in Offline RAG & CSV Engine (works 100% offline with zero setup!)
+        // 4. Priority 2: Reachable Ollama server (Termux / LAN laptop)
+        if (!"llama".equals(backendMode)) {
+            List<String> ollamaModels = fetchOllamaTags(900);
+            if (ollamaModels != null && !ollamaModels.isEmpty()) {
+                String modelToUse = ollamaModels.contains(ollamaModel) ? ollamaModel : ollamaModels.get(0);
+                String ollamaReply = callOllamaChat(modelToUse, message, history, ragCtx.toString(), csvToolResult);
+                if (ollamaReply != null && !ollamaReply.trim().isEmpty()) {
+                    return resp.put("ok", true)
+                            .put("reply", ollamaReply.trim())
+                            .put("citations", citations)
+                            .put("tools", toolsUsed)
+                            .put("engine", "ollama:" + modelToUse);
+                }
+            }
+        }
+
+        // 5. Priority 3: Built-in Offline RAG & CSV Engine (instant before model download!)
         StringBuilder reply = new StringBuilder();
         if (csvToolResult != null) {
             reply.append(csvToolResult).append("\n\n");
@@ -490,19 +879,7 @@ public class LocalServer {
                         .append(snippet).append("\n");
             }
         } else if (csvToolResult == null) {
-            reply.append("Mode **Offline RAG & CSV** aktif (tidak ada Ollama yang terhubung ke HP ini).\n\n")
-                    .append("Coba tanya kata kunci yang ada di dokumen lokal:\n");
-            if ("daily_life".equals(activeProfile)) {
-                reply.append("- Luka bakar, oralit, demam, obat dasar\n")
-                        .append("- MCB listrik jeglek, motor mogok, bocor\n")
-                        .append("- Air bersih, blackout, gempa, darurat\n")
-                        .append("- Konversi dapur, biaya listrik kWh\n");
-            } else {
-                reply.append("- Cek stok menipis (analisa `stok_toko.csv`)\n")
-                        .append("- Rekap total kas harian (hitung `kas_harian.csv`)\n")
-                        .append("- Template Invoice / Surat Jalan\n");
-            }
-            reply.append("\n*Tip:* Untuk chat AI generatif penuh di HP, sambungkan URL Ollama (Termux atau Wi-Fi laptop) di menu **Models & Setup**.");
+            reply.append("Mode **Offline RAG & CSV** aktif. Untuk jawaban AI generatif penuh langsung di HP, klik **Unduh Sekarang** pada banner di halaman awal atau buka menu **Models & Setup** untuk mengunduh **Qwen 2.5 1.5B (~1,04 GB)**.");
         }
 
         return resp.put("ok", true)
@@ -510,6 +887,51 @@ public class LocalServer {
                 .put("citations", citations)
                 .put("tools", toolsUsed)
                 .put("engine", "offline_rag");
+    }
+
+    private String callLlamaChat(String userMsg, JSONArray history, String ragCtx, String csvResult) {
+        try {
+            URL u = new URL("http://127.0.0.1:" + LLAMA_PORT + "/v1/chat/completions");
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+
+            String sysPrompt = readFile(new File(baseDir, "profiles/" + activeProfile + "/system.txt"));
+            if (!ragCtx.isEmpty()) sysPrompt += "\n\nKONTEKS LOKAL:\n" + ragCtx;
+            if (csvResult != null) sysPrompt += "\n\nHASIL ANALISA CSV:\n" + csvResult;
+
+            JSONArray msgs = new JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content", sysPrompt));
+            if (history != null) {
+                int start = Math.max(0, history.length() - 4);
+                for (int i = start; i < history.length(); i++) {
+                    JSONObject m = history.optJSONObject(i);
+                    if (m != null) msgs.put(m);
+                }
+            }
+            msgs.put(new JSONObject().put("role", "user").put("content", userMsg));
+
+            JSONObject payload = new JSONObject()
+                    .put("messages", msgs)
+                    .put("temperature", 0.35)
+                    .put("max_tokens", 512)
+                    .put("stream", false);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (conn.getResponseCode() != 200) return null;
+            JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
+            JSONArray choices = obj.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) return null;
+            JSONObject msgObj = choices.optJSONObject(0).optJSONObject("message");
+            return msgObj != null ? msgObj.optString("content", "") : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private String callOllamaChat(String model, String userMsg, JSONArray history, String ragCtx, String csvResult) {
@@ -547,8 +969,7 @@ public class LocalServer {
                 os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
             if (conn.getResponseCode() != 200) return null;
-            String raw = readStream(conn.getInputStream());
-            JSONObject obj = new JSONObject(raw);
+            JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
             JSONObject msgObj = obj.optJSONObject("message");
             return msgObj != null ? msgObj.optString("content", "") : null;
         } catch (Exception e) {
@@ -799,19 +1220,42 @@ public class LocalServer {
     private JSONObject buildLlmStatus() {
         JSONObject llm = new JSONObject();
         try {
-            List<String> tags = fetchOllamaTags(600);
-            if (tags != null && !tags.isEmpty()) {
-                String model = tags.contains(ollamaModel) ? ollamaModel : tags.get(0);
-                llm.put("state", "ready")
-                        .put("active_backend", "ollama")
-                        .put("model", model)
-                        .put("detail", "Ollama terhubung (" + ollamaUrl + ")");
-            } else {
+            if ("ready".equals(llamaState) && !activeModelFile.isEmpty()) {
                 llm.put("state", "ready")
                         .put("active_backend", "llama")
-                        .put("model", "Offline RAG & CSV")
-                        .put("detail", "Mode offline mobile aktif (dokumen & CSV lokal siap dipakai).");
+                        .put("model", activeModelFile)
+                        .put("detail", llamaDetail);
+                return llm;
             }
+            if ("starting".equals(llamaState)) {
+                llm.put("state", "starting")
+                        .put("active_backend", "llama")
+                        .put("model", activeModelFile)
+                        .put("detail", llamaDetail);
+                return llm;
+            }
+            if (!"llama".equals(backendMode)) {
+                List<String> tags = fetchOllamaTags(500);
+                if (tags != null && !tags.isEmpty()) {
+                    String model = tags.contains(ollamaModel) ? ollamaModel : tags.get(0);
+                    llm.put("state", "ready")
+                            .put("active_backend", "ollama")
+                            .put("model", model)
+                            .put("detail", "Ollama terhubung (" + ollamaUrl + ")");
+                    return llm;
+                }
+            }
+            if (hasLlamaBinary() && listInstalledGgufs().isEmpty()) {
+                llm.put("state", "missing_model")
+                        .put("active_backend", "llama")
+                        .put("model", "")
+                        .put("detail", "Mesin llama.cpp ARM64 siap! Unduh Qwen 2.5 1.5B (~1,04 GB) sekali saja untuk AI 100% offline.");
+                return llm;
+            }
+            llm.put("state", "ready")
+                    .put("active_backend", "llama")
+                    .put("model", "Offline RAG & CSV")
+                    .put("detail", llamaDetail.isEmpty() ? "Mode offline dokumen & CSV siap." : llamaDetail);
         } catch (Exception ignored) {}
         return llm;
     }
@@ -825,7 +1269,7 @@ public class LocalServer {
                 .put("profiles", buildProfiles())
                 .put("platform", "android-arm64")
                 .put("cpu_count", Runtime.getRuntime().availableProcessors())
-                .put("safe_threads", Math.max(2, Runtime.getRuntime().availableProcessors() - 2))
+                .put("safe_threads", Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() - 2)))
                 .put("llm", buildLlmStatus())
                 .put("voice", new JSONObject().put("stt", false).put("tts", false).put("browser_tts", true))
                 .put("map", new JSONObject().put("available", false))
@@ -836,7 +1280,7 @@ public class LocalServer {
     }
 
     private JSONObject buildModelsStatus() throws Exception {
-        List<String> tags = fetchOllamaTags(600);
+        List<String> tags = fetchOllamaTags(500);
         boolean reachable = tags != null;
         JSONArray ollCat = new JSONArray();
         if (tags != null) {
@@ -850,14 +1294,41 @@ public class LocalServer {
                         .put("pull", new JSONObject().put("state", "idle")));
             }
         }
+
+        JSONArray ggufCat = new JSONArray();
+        for (ModelSpec spec : MODEL_CATALOG) {
+            File f = new File(modelsDir, spec.filename);
+            boolean installed = f.isFile() && f.length() > 10 * 1024 * 1024;
+            DownloadState ds = dlStates.get(spec.id);
+            JSONObject dlObj = new JSONObject()
+                    .put("state", ds != null ? ds.state : "idle")
+                    .put("downloaded_bytes", ds != null ? ds.downloadedBytes : 0)
+                    .put("total_bytes", ds != null ? ds.totalBytes : 0)
+                    .put("percent", ds != null ? ds.percent : 0)
+                    .put("speed_mbps", ds != null ? ds.speedMbps : 0)
+                    .put("error", ds != null ? ds.error : "");
+            ggufCat.put(new JSONObject()
+                    .put("id", spec.id)
+                    .put("kind", "llm")
+                    .put("name", spec.name)
+                    .put("tag", spec.tag)
+                    .put("size_label", spec.sizeLabel)
+                    .put("desc", spec.desc)
+                    .put("filename", spec.filename)
+                    .put("installed", installed)
+                    .put("installed_mb", installed ? Math.round(f.length() / (1024.0 * 1024.0)) : 0)
+                    .put("active", installed && spec.filename.equals(activeModelFile) && "ready".equals(llamaState))
+                    .put("download", dlObj));
+        }
+
         return new JSONObject()
                 .put("ok", true)
                 .put("backend_mode", backendMode)
-                .put("active_backend", reachable ? "ollama" : "none")
+                .put("active_backend", "ready".equals(llamaState) ? "llama" : (reachable ? "ollama" : "llama"))
                 .put("engines", new JSONObject()
                         .put("ollama", reachable)
                         .put("ollama_cli", false)
-                        .put("llama", false)
+                        .put("llama", hasLlamaBinary())
                         .put("whisper", false)
                         .put("piper", false))
                 .put("ollama", new JSONObject()
@@ -865,7 +1336,7 @@ public class LocalServer {
                         .put("cli_found", false)
                         .put("url", ollamaUrl)
                         .put("catalog", ollCat))
-                .put("catalog", new JSONArray());
+                .put("catalog", ggufCat);
     }
 
     private String currentVersion() {
@@ -874,7 +1345,7 @@ public class LocalServer {
             String txt = readFile(vf).trim();
             if (!txt.isEmpty()) return txt;
         }
-        return "0.2.0";
+        return DEFAULT_VERSION;
     }
 
     private JSONObject buildUpdateStatus(boolean checkRemote) throws Exception {
@@ -893,7 +1364,7 @@ public class LocalServer {
             try {
                 URL u = new URL("https://api.github.com/repos/sikhsanf/EverydAI/commits/main");
                 HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-                conn.setRequestProperty("User-Agent", "EverydAI-Android/0.2.0");
+                conn.setRequestProperty("User-Agent", "EverydAI-Android/0.3.0");
                 conn.setConnectTimeout(4000);
                 conn.setReadTimeout(4000);
                 if (conn.getResponseCode() == 200) {
