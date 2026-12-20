@@ -240,12 +240,9 @@ def start_ollama_server(cli: Path, url: str = DEFAULT_OLLAMA_URL, wait_sec: int 
     if ollama_tags(url) is not None:
         return True
     print(f"[SETUP] Menyalakan layanan Ollama ({cli})...")
-    logs_dir = BASE_DIR / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    log_f = open(logs_dir / "ollama.log", "a", encoding="utf-8", errors="replace")
     kw: dict = {
-        "stdout": log_f,
-        "stderr": subprocess.STDOUT,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
         "stdin": subprocess.DEVNULL,
     }
     if is_windows():
@@ -259,7 +256,6 @@ def start_ollama_server(cli: Path, url: str = DEFAULT_OLLAMA_URL, wait_sec: int 
         proc = subprocess.Popen([str(cli), "serve"], **kw)
     except OSError as exc:
         print(f"[ERROR] Gagal menyalakan ollama serve: {exc}")
-        log_f.close()
         return False
 
     deadline = time.monotonic() + wait_sec
@@ -282,13 +278,6 @@ def start_ollama_server(cli: Path, url: str = DEFAULT_OLLAMA_URL, wait_sec: int 
                 except OSError:
                     pass
         time.sleep(0.6)
-    try:
-        log_f.flush()
-        tail = (logs_dir / "ollama.log").read_text(encoding="utf-8", errors="replace").splitlines()[-5:]
-        if tail:
-            print("[LOG]   " + " | ".join(tail))
-    except Exception:
-        pass
     return False
 
 
