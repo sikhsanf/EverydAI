@@ -1,5 +1,9 @@
 # Changelog KitaPelita
 
+## v0.5.1 (2026-12-20)
+- **Palet Warna LearnersFam (Android & Windows):** Mengganti aksen oranye/terakota dengan sistem warna editorial **LearnersFam** (`learnersfam.my.id`) — **Ivory** (`#FAF7F2`), **Paper** (`#FCFBF8`), **Obsidian** (`#141311`), dan aksen utama **Plum** (`#7C3A52` terang / **Rose-Plum** `#D97A94` gelap).
+- **Indikator Mode Tanpa Oranye:** Indikator profil sekarang memakai **Emerald Wing** (`#0F766E`) untuk `Daily Life` dan **Indigo Wing** (`#4338CA`) untuk `Office Work`, serta status bar Android disinkronkan ke `#FAF7F2` / `#FCFBF8`.
+
 ## v0.5.0 (2026-12-20)
 - **Redesign UI/UX ala Claude (Android & Windows):** Tampilan baru yang jauh lebih bersih, lapang, dan tenang — tema default **Warm Alabaster** (terang hangat) dengan opsi **Warm Charcoal** (mode gelap).
 - **Layar Awal Minimalis:** Sapaan tipografi serif editorial dengan ikon *sunburst* terakota, tanpa tumpukan kartu di layar HP agar fokus langsung ke percakapan.
