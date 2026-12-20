@@ -14,9 +14,27 @@ android {
         versionName "0.6.1"
     }
 
+    def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    def hasReleaseKey = keystorePath && new File(keystorePath).isFile() &&
+            System.getenv("ANDROID_KEYSTORE_PASSWORD") &&
+            System.getenv("ANDROID_KEY_ALIAS") &&
+            System.getenv("ANDROID_KEY_PASSWORD")
+
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig hasReleaseKey ? signingConfigs.release : signingConfigs.debug
         }
         debug {
             debuggable true
