@@ -1,5 +1,12 @@
 # Changelog KitaPelita
 
+## v0.6.0 (2026-12-20)
+- **Fix Top Bar & Keyboard di Android 15:** Menambahkan *edge-to-edge WindowInsets* native (status bar, cutout, nav bar, dan IME/keyboard) serta layout `welcome` scrollable + deteksi `kb-open` agar tombol atas & sapaan tidak lagi mepet atau bertabrakan dengan jam/baterai saat membuka menu maupun mengetik.
+- **Animasi Typing AI Cepat:** Jawaban AI kini tampil dengan efek ketik cepat dan halus (kursor plum berkedip, animasi ikon *sunburst* saat berpikir, plus tombol *Tampilkan semua* jika ingin langsung loncat ke teks penuh).
+- **Menu Model & Unduhan Lebih Rapi:** Daftar model diringkas menjadi 1 daftar terpadu (tanpa duplikasi Ollama vs GGUF maupun tabel kompatibilitas ganda), dengan *Pengaturan Lanjutan & Detail Perangkat* terlipat rapi secara default.
+- **Memori & Brief AI (100% Lokal):** Tab baru **Memori & Brief** di Android & Windows untuk menyimpan instruksi tetap (*brief*) dan fakta pribadi secara lokal (`memory.json`), lengkap dengan preset cepat dan toggle ON/OFF yang otomatis disuntikkan ke setiap percakapan.
+- **Sinkronisasi Status Bar Mode Gelap:** Saat mengganti tema Terang/Gelap di HP, warna status bar dan ikon sistem Android ikut berubah otomatis.
+
 ## v0.5.1 (2026-12-20)
 - **Palet Warna LearnersFam (Android & Windows):** Mengganti aksen oranye/terakota dengan sistem warna editorial **LearnersFam** (`learnersfam.my.id`) — **Ivory** (`#FAF7F2`), **Paper** (`#FCFBF8`), **Obsidian** (`#141311`), dan aksen utama **Plum** (`#7C3A52` terang / **Rose-Plum** `#D97A94` gelap).
 - **Indikator Mode Tanpa Oranye:** Indikator profil sekarang memakai **Emerald Wing** (`#0F766E`) untuk `Daily Life` dan **Indigo Wing** (`#4338CA`) untuk `Office Work`, serta status bar Android disinkronkan ke `#FAF7F2` / `#FCFBF8`.

@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocalServer {
     private static final int PREFERRED_PORT = 3000;
     private static final int LLAMA_PORT = 8081;
-    private static final String DEFAULT_VERSION = "0.5.1";
+    private static final String DEFAULT_VERSION = "0.6.0";
 
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini", "itu",
@@ -626,6 +626,10 @@ public class LocalServer {
                 sendJson(out, 200, new JSONObject().put("ok", true).put("tasks", tasks));
                 return;
             }
+            if ("/api/memory".equals(path)) {
+                sendJson(out, 200, getMemoryState());
+                return;
+            }
             if ("/api/reminders".equals(path)) {
                 String prof = validProfile(qs.get("profile"));
                 sendJson(out, 200, new JSONObject().put("ok", true).put("reminders", loadReminders(prof)));
@@ -754,6 +758,23 @@ public class LocalServer {
                 String id = req.optString("id", "");
                 if (!id.isEmpty()) dismissedAlerts.add(id);
                 sendJson(out, 200, new JSONObject().put("ok", true));
+                return;
+            }
+            if ("/api/memory/brief".equals(path)) {
+                String brief = req.has("brief") ? req.optString("brief", "") : null;
+                Boolean enabled = req.has("enabled") ? Boolean.valueOf(req.optBoolean("enabled", true)) : null;
+                sendJson(out, 200, setMemoryBrief(brief, enabled));
+                return;
+            }
+            if ("/api/memory/item".equals(path)) {
+                JSONObject res = addMemoryItem(req.optString("text", ""), req.optString("category", "profil"));
+                sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res);
+                return;
+            }
+            if ("/api/memory/delete".equals(path)) {
+                boolean clearAll = req.optBoolean("clear_all", false);
+                String id = req.optString("id", "").trim();
+                sendJson(out, 200, deleteMemoryItem(id, clearAll));
                 return;
             }
             if ("/api/reminders".equals(path)) {
@@ -942,6 +963,8 @@ public class LocalServer {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
 
             String sysPrompt = readFile(new File(baseDir, "profiles/" + activeProfile + "/system.txt"));
+            String memBlock = buildMemoryPromptBlock();
+            if (!memBlock.isEmpty()) sysPrompt += "\n\n" + memBlock;
             if (!ragCtx.isEmpty()) sysPrompt += "\n\nKONTEKS LOKAL:\n" + ragCtx;
             if (csvResult != null) sysPrompt += "\n\nHASIL ANALISA CSV:\n" + csvResult;
 
@@ -987,6 +1010,8 @@ public class LocalServer {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
 
             String sysPrompt = readFile(new File(baseDir, "profiles/" + activeProfile + "/system.txt"));
+            String memBlock = buildMemoryPromptBlock();
+            if (!memBlock.isEmpty()) sysPrompt += "\n\n" + memBlock;
             if (!ragCtx.isEmpty()) sysPrompt += "\n\nKONTEKS LOKAL:\n" + ragCtx;
             if (csvResult != null) sysPrompt += "\n\nHASIL ANALISA CSV:\n" + csvResult;
 
@@ -1451,6 +1476,7 @@ public class LocalServer {
                 .put("rag", new JSONObject().put("docs", listDocs(activeProfile)))
                 .put("alert_count", alerts.length())
                 .put("active_task_count", 0)
+                .put("memory", getMemorySummary())
                 .put("update", buildUpdateStatus(false));
     }
 
@@ -1836,6 +1862,193 @@ public class LocalServer {
     private void writeFile(File f, String content) throws IOException {
         try (FileOutputStream fos = new FileOutputStream(f)) {
             fos.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Local Memory & Custom Brief (memory.json)
+    // -----------------------------------------------------------------------
+    private final Object memoryLock = new Object();
+
+    private File memoryFile() {
+        return new File(baseDir, "memory.json");
+    }
+
+    private JSONObject loadMemoryRawLocked() {
+        File f = memoryFile();
+        if (!f.isFile()) {
+            try {
+                return new JSONObject().put("enabled", true).put("brief", "").put("items", new JSONArray());
+            } catch (Exception ignored) {}
+        }
+        try {
+            JSONObject raw = new JSONObject(readFile(f));
+            boolean enabled = raw.optBoolean("enabled", true);
+            String brief = raw.optString("brief", "").trim();
+            if (brief.length() > 1500) brief = brief.substring(0, 1500);
+            JSONArray itemsIn = raw.optJSONArray("items");
+            JSONArray items = new JSONArray();
+            if (itemsIn != null) {
+                int cap = Math.min(itemsIn.length(), 40);
+                for (int i = 0; i < cap; i++) {
+                    JSONObject it = itemsIn.optJSONObject(i);
+                    if (it == null) continue;
+                    String txt = it.optString("text", "").trim();
+                    if (txt.isEmpty()) continue;
+                    if (txt.length() > 400) txt = txt.substring(0, 400);
+                    String cat = it.optString("category", "profil").trim().toLowerCase(Locale.ROOT);
+                    if (!"profil".equals(cat) && !"kerja".equals(cat) && !"preferensi".equals(cat) && !"harian".equals(cat)) {
+                        cat = "profil";
+                    }
+                    String id = it.optString("id", "").trim();
+                    if (id.isEmpty()) id = "mem_" + UUID.randomUUID().toString().substring(0, 8);
+                    items.put(new JSONObject()
+                            .put("id", id)
+                            .put("text", txt)
+                            .put("category", cat)
+                            .put("created_at", it.optString("created_at", nowStr())));
+                }
+            }
+            return new JSONObject().put("enabled", enabled).put("brief", brief).put("items", items);
+        } catch (Exception e) {
+            JSONObject fallback = new JSONObject();
+            try { fallback.put("enabled", true).put("brief", "").put("items", new JSONArray()); } catch (Exception ignored) {}
+            return fallback;
+        }
+    }
+
+    private void saveMemoryRawLocked(JSONObject data) {
+        try {
+            File target = memoryFile();
+            File tmp = new File(baseDir, "memory.json.tmp");
+            writeFile(tmp, data.toString(2));
+            if (!tmp.renameTo(target)) {
+                writeFile(target, data.toString(2));
+                tmp.delete();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private JSONObject getMemoryState() throws Exception {
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            JSONArray items = data.optJSONArray("items");
+            if (items == null) items = new JSONArray();
+            return new JSONObject()
+                    .put("ok", true)
+                    .put("enabled", data.optBoolean("enabled", true))
+                    .put("brief", data.optString("brief", ""))
+                    .put("items", items)
+                    .put("count", items.length());
+        }
+    }
+
+    private JSONObject getMemorySummary() throws Exception {
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            JSONArray items = data.optJSONArray("items");
+            return new JSONObject()
+                    .put("enabled", data.optBoolean("enabled", true))
+                    .put("count", items != null ? items.length() : 0)
+                    .put("has_brief", !data.optString("brief", "").trim().isEmpty());
+        }
+    }
+
+    private JSONObject setMemoryBrief(String brief, Boolean enabled) throws Exception {
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            if (brief != null) {
+                String clean = brief.trim();
+                if (clean.length() > 1500) clean = clean.substring(0, 1500);
+                data.put("brief", clean);
+            }
+            if (enabled != null) {
+                data.put("enabled", enabled.booleanValue());
+            }
+            saveMemoryRawLocked(data);
+        }
+        return getMemoryState();
+    }
+
+    private JSONObject addMemoryItem(String text, String category) throws Exception {
+        String clean = text == null ? "" : text.trim();
+        if (clean.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "Isi memori tidak boleh kosong.");
+        }
+        if (clean.length() > 400) clean = clean.substring(0, 400);
+        String cat = category == null ? "profil" : category.trim().toLowerCase(Locale.ROOT);
+        if (!"profil".equals(cat) && !"kerja".equals(cat) && !"preferensi".equals(cat) && !"harian".equals(cat)) {
+            cat = "profil";
+        }
+        JSONObject item = new JSONObject()
+                .put("id", "mem_" + UUID.randomUUID().toString().substring(0, 8))
+                .put("text", clean)
+                .put("category", cat)
+                .put("created_at", nowStr());
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            JSONArray existing = data.optJSONArray("items");
+            JSONArray next = new JSONArray();
+            next.put(item);
+            if (existing != null) {
+                for (int i = 0; i < existing.length() && next.length() < 40; i++) {
+                    JSONObject old = existing.optJSONObject(i);
+                    if (old != null) next.put(old);
+                }
+            }
+            data.put("items", next);
+            saveMemoryRawLocked(data);
+        }
+        JSONObject st = getMemoryState();
+        st.put("item", item);
+        return st;
+    }
+
+    private JSONObject deleteMemoryItem(String id, boolean clearAll) throws Exception {
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            if (clearAll) {
+                data.put("items", new JSONArray());
+            } else if (id != null && !id.isEmpty()) {
+                JSONArray existing = data.optJSONArray("items");
+                JSONArray next = new JSONArray();
+                if (existing != null) {
+                    for (int i = 0; i < existing.length(); i++) {
+                        JSONObject it = existing.optJSONObject(i);
+                        if (it != null && !id.equals(it.optString("id", ""))) next.put(it);
+                    }
+                }
+                data.put("items", next);
+            }
+            saveMemoryRawLocked(data);
+        }
+        return getMemoryState();
+    }
+
+    private String buildMemoryPromptBlock() {
+        synchronized (memoryLock) {
+            JSONObject data = loadMemoryRawLocked();
+            if (!data.optBoolean("enabled", true)) return "";
+            String brief = data.optString("brief", "").trim();
+            JSONArray items = data.optJSONArray("items");
+            boolean hasItems = items != null && items.length() > 0;
+            if (brief.isEmpty() && !hasItems) return "";
+            StringBuilder sb = new StringBuilder("[BRIEF & MEMORI LOKAL PENGGUNA]");
+            if (!brief.isEmpty()) {
+                sb.append("\n\nInstruksi Khusus:\n").append(brief);
+            }
+            if (hasItems) {
+                sb.append("\n\nFakta Tersimpan:");
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null) continue;
+                    String cat = it.optString("category", "profil");
+                    String cap = cat.isEmpty() ? "Profil" : Character.toUpperCase(cat.charAt(0)) + cat.substring(1);
+                    sb.append("\n- (").append(cap).append(") ").append(it.optString("text", ""));
+                }
+            }
+            String out = sb.toString();
+            return out.length() > 1500 ? out.substring(0, 1500) : out;
         }
     }
 }

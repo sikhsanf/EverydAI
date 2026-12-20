@@ -602,11 +602,82 @@ def run_updater_tests() -> None:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
+def run_memory_tests() -> None:
+    import shutil, threading
+    from http.server import ThreadingHTTPServer
+    print("[8/8] Testing Local MemoryStore & Brief prompt injection...")
+    tmp_root = Path(tempfile.mkdtemp(prefix="kitapelita_mem_"))
+    try:
+        mem = agent_app.MemoryStore(tmp_root)
+        st0 = mem.get_state()
+        assert st0["ok"] is True and st0["enabled"] is True and st0["count"] == 0, st0
+        assert mem.build_prompt_block() == ""
+
+        st1 = mem.set_brief(brief="Panggil aku San, jawab singkat dan jelas.")
+        assert "Panggil aku San" in st1["brief"], st1
+        st2 = mem.add_item("Suka format tabel rapi dengan satuan Rupiah.", category="preferensi")
+        assert st2["ok"] is True and st2["count"] == 1, st2
+        item_id = st2["item"]["id"]
+
+        # Reload from disk to verify persistence
+        mem2 = agent_app.MemoryStore(tmp_root)
+        block = mem2.build_prompt_block()
+        assert "[BRIEF & MEMORI LOKAL PENGGUNA]" in block, block
+        assert "Panggil aku San" in block and "Rupiah" in block and "(Preferensi)" in block, block
+
+        # Disable toggle suppresses prompt injection
+        mem2.set_brief(enabled=False)
+        assert mem2.build_prompt_block() == ""
+        mem2.set_brief(enabled=True)
+        assert "Panggil aku San" in mem2.build_prompt_block()
+
+        st3 = mem2.delete_item(item_id=item_id)
+        assert st3["count"] == 0, st3
+        mem2.add_item("Catatan A", category="harian")
+        mem2.add_item("Catatan B", category="kerja")
+        st4 = mem2.delete_item(clear_all=True)
+        assert st4["count"] == 0, st4
+
+        # Live HTTP round-trip check
+        app_inst = agent_app.AgentApp("daily_life", llm_port=18099, ctx_size=2048, mock_llm=True)
+        orig_mem = app_inst.memory
+        app_inst.memory = mem2
+        app_inst.tools.memory = mem2
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), agent_app.make_handler(app_inst))
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def call_json(method: str, url: str, body=None):
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            r_brief = call_json("POST", f"http://127.0.0.1:{port}/api/memory/brief", {"brief": "Ringkas & praktis", "enabled": True})
+            assert r_brief["ok"] is True and r_brief["brief"] == "Ringkas & praktis", r_brief
+            r_item = call_json("POST", f"http://127.0.0.1:{port}/api/memory/item", {"text": "Bekerja di ParagonCorp", "category": "kerja"})
+            assert r_item["ok"] is True and r_item["count"] == 1, r_item
+            r_get = call_json("GET", f"http://127.0.0.1:{port}/api/memory")
+            assert r_get["ok"] is True and r_get["count"] == 1 and "ParagonCorp" in r_get["items"][0]["text"], r_get
+            r_del = call_json("POST", f"http://127.0.0.1:{port}/api/memory/delete", {"id": r_item["item"]["id"]})
+            assert r_del["ok"] is True and r_del["count"] == 0, r_del
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            app_inst.watcher.stop()
+            app_inst.memory = orig_mem
+            app_inst.tools.memory = orig_mem
+        print("      PASS")
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def main() -> int:
     run_unit_tests()
     run_http_tests()
     run_ollama_adapter_tests()
     run_updater_tests()
+    run_memory_tests()
     print("=== ALL SMOKE TESTS PASSED ===")
     return 0
 

@@ -60,7 +60,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 PROFILES_DIR = BASE_DIR / "profiles"
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.6.0"
 DEFAULT_UPDATE_REPO = "sikhsanf/EverydAI"
 DEFAULT_UPDATE_BRANCH = "main"
 
@@ -2012,11 +2012,147 @@ class LlamaServerManager:
 # ---------------------------------------------------------------------------
 
 
+
+class MemoryStore:
+    """Local persistent memory & custom brief injected into the AI system prompt (JSON file, atomic write)."""
+
+    VALID_CATEGORIES = ("profil", "kerja", "preferensi", "harian")
+    MAX_BRIEF_CHARS = 1500
+    MAX_ITEM_CHARS = 400
+    MAX_ITEMS = 40
+
+    def __init__(self, base_dir: Path) -> None:
+        self.path = base_dir / "memory.json"
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = self._load()
+
+    def _default(self) -> dict[str, Any]:
+        return {"enabled": True, "brief": "", "items": []}
+
+    def _load(self) -> dict[str, Any]:
+        if not self.path.is_file():
+            return self._default()
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(raw, dict):
+                return self._default()
+            enabled = bool(raw.get("enabled", True))
+            brief = str(raw.get("brief", "") or "").strip()[: self.MAX_BRIEF_CHARS]
+            items_in = raw.get("items", [])
+            items: list[dict[str, Any]] = []
+            if isinstance(items_in, list):
+                for it in items_in[: self.MAX_ITEMS]:
+                    if not isinstance(it, dict):
+                        continue
+                    txt = str(it.get("text", "") or "").strip()[: self.MAX_ITEM_CHARS]
+                    if not txt:
+                        continue
+                    cat = str(it.get("category", "profil") or "profil").strip().lower()
+                    if cat not in self.VALID_CATEGORIES:
+                        cat = "profil"
+                    items.append({
+                        "id": str(it.get("id") or f"mem_{uuid.uuid4().hex[:8]}"),
+                        "text": txt,
+                        "category": cat,
+                        "created_at": str(it.get("created_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")),
+                    })
+            return {"enabled": enabled, "brief": brief, "items": items}
+        except Exception:
+            return self._default()
+
+    def _save_locked(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            items = [dict(x) for x in self._data.get("items", [])]
+            return {
+                "ok": True,
+                "enabled": bool(self._data.get("enabled", True)),
+                "brief": str(self._data.get("brief", "")),
+                "items": items,
+                "count": len(items),
+            }
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "enabled": bool(self._data.get("enabled", True)),
+                "count": len(self._data.get("items", [])),
+                "has_brief": bool(str(self._data.get("brief", "")).strip()),
+            }
+
+    def set_brief(self, brief: str | None = None, enabled: bool | None = None) -> dict[str, Any]:
+        with self._lock:
+            if brief is not None:
+                self._data["brief"] = str(brief).strip()[: self.MAX_BRIEF_CHARS]
+            if enabled is not None:
+                self._data["enabled"] = bool(enabled)
+            self._save_locked()
+        return self.get_state()
+
+    def add_item(self, text: str, category: str = "profil") -> dict[str, Any]:
+        clean = str(text or "").strip()[: self.MAX_ITEM_CHARS]
+        if not clean:
+            return {"ok": False, "error": "Isi memori tidak boleh kosong."}
+        cat = str(category or "profil").strip().lower()
+        if cat not in self.VALID_CATEGORIES:
+            cat = "profil"
+        item = {
+            "id": f"mem_{uuid.uuid4().hex[:8]}",
+            "text": clean,
+            "category": cat,
+            "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        with self._lock:
+            items = self._data.setdefault("items", [])
+            items.insert(0, item)
+            if len(items) > self.MAX_ITEMS:
+                del items[self.MAX_ITEMS :]
+            self._save_locked()
+        state = self.get_state()
+        state["item"] = item
+        return state
+
+    def delete_item(self, item_id: str = "", clear_all: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if clear_all:
+                self._data["items"] = []
+            elif item_id:
+                self._data["items"] = [x for x in self._data.get("items", []) if x.get("id") != item_id]
+            self._save_locked()
+        return self.get_state()
+
+    def build_prompt_block(self, max_chars: int = 1500) -> str:
+        with self._lock:
+            if not self._data.get("enabled", True):
+                return ""
+            brief = str(self._data.get("brief", "") or "").strip()
+            items = list(self._data.get("items", []))
+        if not brief and not items:
+            return ""
+        parts = ["[BRIEF & MEMORI LOKAL PENGGUNA]"]
+        if brief:
+            parts.append("Instruksi Khusus:\n" + brief)
+        if items:
+            lines = ["Fakta Tersimpan:"]
+            for it in items:
+                cat = str(it.get("category", "profil")).capitalize()
+                lines.append(f"- ({cat}) {it.get('text', '')}")
+            parts.append("\n".join(lines))
+        block = "\n\n".join(parts)
+        return block[:max_chars]
+
+
 class LocalToolsEngine:
-    def __init__(self, base_dir: Path, rag: LocalRAGIndexer, llm: LlamaServerManager) -> None:
+    def __init__(self, base_dir: Path, rag: LocalRAGIndexer, llm: LlamaServerManager, memory: MemoryStore | None = None) -> None:
         self.base_dir = base_dir
         self.rag = rag
         self.llm = llm
+        self.memory = memory
         self.output_dir = base_dir / "output"
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2286,6 +2422,10 @@ class LocalToolsEngine:
         priority: str = "high",
     ) -> dict[str, Any]:
         sys_prompt = self.load_system_prompt(profile)
+        if self.memory is not None:
+            mem_block = self.memory.build_prompt_block()
+            if mem_block:
+                sys_prompt += "\n\n" + mem_block
         rag_sources: list[dict[str, Any]] = []
         if rag_enabled:
             hits = self.rag.search(profile, user_message, limit=4)
@@ -3470,7 +3610,8 @@ class AgentApp:
             ollama_url=ollama_url,
             ollama_model=ollama_model,
         )
-        self.tools = LocalToolsEngine(BASE_DIR, self.rag, self.llm)
+        self.memory = MemoryStore(BASE_DIR)
+        self.tools = LocalToolsEngine(BASE_DIR, self.rag, self.llm, self.memory)
         self.watcher = ProactiveWatcher(BASE_DIR, self.rag, interval_sec=20)
         self.tasks = BackgroundTaskManager(self.tools, self.watcher)
         self.voice = VoiceManager(self.platform)
@@ -3589,6 +3730,7 @@ class AgentApp:
             },
             "alert_count": len(alerts),
             "active_task_count": len(active_tasks),
+            "memory": self.memory.summary(),
             "update": self.updater.status_payload(),
         }
 
@@ -4646,7 +4788,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     white-space: nowrap;
   }
   .compat-badge.recommended { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
-  .compat-badge.compatible { background: rgba(59, 130, 246, 0.14); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.35); }
+  .compat-badge.compatible { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(67, 56, 202, 0.28); }
   .compat-badge.heavy { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(67, 56, 202, 0.32); }
   .compat-badge.unsupported { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); }
 
@@ -5014,6 +5156,305 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .device-grid { grid-template-columns: repeat(2, 1fr); }
   }
 
+
+  /* ---- v0.6.0 Polish: Top-bar/Keyboard Safety, Fast Typing, Unified Models & Memory ---- */
+  .chat-scroll {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .welcome {
+    flex: 0 0 auto !important;
+    margin: auto !important;
+    width: 100%;
+    max-width: 680px;
+    padding: 20px 18px 28px;
+  }
+  @keyframes sparkPulse {
+    0%, 100% { transform: scale(1) rotate(0deg); opacity: 0.85; }
+    50% { transform: scale(1.08) rotate(18deg); opacity: 1; }
+  }
+  .ai-avatar.thinking svg { animation: sparkPulse 1.3s ease-in-out infinite; }
+  @keyframes cursorBlink { 0%, 48% { opacity: 1; } 52%, 100% { opacity: 0; } }
+  .typing-cursor {
+    display: inline-block;
+    width: 2px;
+    height: 15px;
+    background: var(--accent);
+    margin-left: 2px;
+    vertical-align: -2px;
+    border-radius: 2px;
+    animation: cursorBlink 0.72s steps(1) infinite;
+  }
+  .typing-skip {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 11.5px;
+    padding: 4px 2px 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .typing-skip:hover { color: var(--text); }
+
+  /* Clean Unified Models & Download Hub */
+  .device-pill-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0 12px;
+  }
+  .dev-mini-pill {
+    font-size: 12px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 99px;
+    padding: 4px 10px;
+  }
+  .unified-models {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .um-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .um-row.active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .um-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .um-info { flex: 1; min-width: 0; }
+  .um-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .um-size {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .um-desc {
+    font-size: 12.2px;
+    color: var(--muted);
+    margin-top: 2px;
+    line-height: 1.4;
+  }
+  .um-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .um-actions .btn {
+    padding: 7px 13px;
+    font-size: 12.5px;
+    border-radius: 99px;
+    white-space: nowrap;
+  }
+  .um-prog-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .adv-details {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    overflow: hidden;
+  }
+  .adv-details > summary {
+    padding: 13px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-2);
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+  }
+  .adv-details > summary::-webkit-details-marker { display: none; }
+  .adv-details > summary::after { content: "▾"; color: var(--muted); transition: transform 0.15s; }
+  .adv-details[open] > summary::after { transform: rotate(180deg); }
+  .adv-details-body {
+    padding: 14px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .adv-subhead {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 6px;
+  }
+
+  /* Memori & Brief AI */
+  .mem-brief-input {
+    width: 100%;
+    min-height: 112px;
+    resize: vertical;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 14px;
+    padding: 11px 13px;
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.5;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .mem-brief-input:focus { border-color: var(--accent-border); }
+  .mem-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 9px 0 10px;
+  }
+  .mem-preset-btn {
+    padding: 5px 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .mem-preset-btn:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+  .mem-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mem-count { font-size: 12px; color: var(--muted); }
+  .mem-add-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .mem-add-row input[type="text"] {
+    flex: 1;
+    min-width: 180px;
+    height: 38px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+  }
+  .mem-add-row input[type="text"]:focus { border-color: var(--accent-border); }
+  .mem-cat-select {
+    height: 38px;
+    padding: 0 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+  .mem-item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .mem-item-body { flex: 1; min-width: 0; }
+  .mem-item-meta { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+  .mem-cat-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    text-transform: capitalize;
+  }
+  .mem-item-time { font-size: 11px; color: var(--muted); }
+  .mem-item-text { font-size: 13.5px; color: var(--text); line-height: 1.45; word-break: break-word; }
+  .mem-del-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .mem-del-btn:hover { background: var(--surface-hover); color: var(--danger); }
+  .mem-toggle-pill {
+    padding: 6px 12px;
+    border-radius: 99px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mem-toggle-pill.on {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .mnav-item { width: 48px !important; }
+  @media (max-width: 820px) {
+    .mem-add-row input[type="text"] { flex: 1 1 100%; }
+    .mem-add-row .mem-cat-select { flex: 1; }
+    .mobile-nav { padding: 6px 10px max(10px, env(safe-area-inset-bottom)) !important; gap: 4px !important; }
+    .um-top { flex-direction: column; align-items: flex-start; gap: 8px; }
+    .um-actions { width: 100%; justify-content: flex-end; }
+    .welcome { padding: 14px 20px 20px !important; }
+    body.kb-open .mobile-nav { display: none !important; }
+    body.kb-open .welcome { padding: 10px 18px 12px !important; }
+    body.kb-open .welcome-mark { width: 32px !important; height: 32px !important; margin-bottom: 8px !important; }
+    body.kb-open .welcome h2 { font-size: 22px !important; }
+    body.kb-open .composer-area { padding: 6px 12px 8px !important; }
+  }
 </style>
 </head>
 <body>
@@ -5053,6 +5494,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button class="nav-item active" data-tab="chat" onclick="showTab('chat')">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span>Chat &amp; Duet</span>
+        </button>
+        <button class="nav-item" data-tab="memory" onclick="showTab('memory')">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 2a4 4 0 0 0-4 4v1a3 3 0 0 0-2 5.2A3.5 3.5 0 0 0 8.5 18H10v2a2 2 0 0 0 4 0v-2h1.5a3.5 3.5 0 0 0 2.5-5.8A3 3 0 0 0 16 7V6a4 4 0 0 0-4-4z"/></svg>
+          <span>Memori &amp; Brief</span>
+          <span id="memoryBadge" class="nav-badge" style="display:none">0</span>
         </button>
         <button class="nav-item" data-tab="proactive" onclick="showTab('proactive')">
           <svg class="ico" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
@@ -5170,6 +5616,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <button id="pillRag" class="c-pill on" onclick="toggleRag()">Dokumen</button>
               <button id="pillDuet" class="c-pill" onclick="toggleDuet()">Duet</button>
               <button id="pillSpeak" class="c-pill" onclick="toggleSpeak()">Suara</button>
+              <button class="c-pill" onclick="showTab('memory')">Memori &amp; Brief</button>
             </div>
             <div class="cm-label">Mode</div>
             <div class="cm-modes">
@@ -5278,36 +5725,103 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </section>
 
+    <!-- VIEW: MEMORI & BRIEF AI -->
+    <section id="tab-memory" class="view">
+      <div class="page-scroll">
+        <div class="page-inner">
+          <div class="page-header" style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <h2>Memori &amp; Brief AI</h2>
+              <p>100% disimpan lokal di perangkat ini. Dipakai otomatis sebagai konteks tiap percakapan.</p>
+            </div>
+            <button id="memEnabledBtn" class="mem-toggle-pill on" onclick="toggleMemoryEnabled()">Memori: Aktif</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Brief untuk AI Agent</h3>
+              <span class="engine-pill">Lokal (memory.json)</span>
+            </div>
+            <p style="font-size:12.5px;color:var(--muted);margin-bottom:8px">Tulis gaya bahasa, peran, atau instruksi tetap agar jawaban selalu sesuai kebutuhanmu.</p>
+            <textarea id="memBriefInput" class="mem-brief-input" maxlength="1500" placeholder="Contoh: Panggil aku San. Jawab singkat dan langsung ke poin. Untuk hitungan bisnis gunakan format Rupiah rapi."></textarea>
+            <div class="mem-presets">
+              <button type="button" class="mem-preset-btn" onclick="applyBriefPreset('casual')">Singkat &amp; Santai</button>
+              <button type="button" class="mem-preset-btn" onclick="applyBriefPreset('formal')">Formal &amp; Rapi</button>
+              <button type="button" class="mem-preset-btn" onclick="applyBriefPreset('ops')">Fokus Operasional</button>
+            </div>
+            <div class="mem-foot">
+              <span id="memBriefCount" class="mem-count">0 / 1500 karakter</span>
+              <button class="btn btn-accent" onclick="saveMemoryBrief()">Simpan Brief</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Memori Tersimpan <span id="memCountLabel" style="font-weight:400;color:var(--muted);font-size:13px">(0)</span></h3>
+              <button id="memClearAllBtn" class="btn btn-ghost" style="display:none;color:var(--danger)" onclick="clearAllMemory()">Hapus Semua</button>
+            </div>
+            <div class="mem-add-row">
+              <input id="memItemInput" type="text" maxlength="400" placeholder="Tambah fakta/catatan yang perlu diingat AI..." onkeydown="if(event.key==='Enter')addMemoryItem()">
+              <select id="memItemCat" class="mem-cat-select" aria-label="Kategori memori">
+                <option value="profil">Profil</option>
+                <option value="kerja">Kerja</option>
+                <option value="preferensi">Preferensi</option>
+                <option value="harian">Harian</option>
+              </select>
+              <button class="btn btn-accent" onclick="addMemoryItem()">Tambah</button>
+            </div>
+            <div id="memItemList" class="list-stack"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- VIEW: MODELS & SETUP -->
     <section id="tab-models" class="view">
       <div class="page-scroll">
         <div class="page-inner">
           <div class="page-header">
-            <h2>Models &amp; Setup</h2>
-            <p>Pilih mesin AI (Ollama aman untuk Windows 11 Smart App Control) dan unduh model sekali saja untuk dipakai 100% offline.</p>
+            <h2>Model &amp; Unduhan</h2>
+            <p>Unduh satu model offline sesuai perangkatmu. Sekali unduh, bisa dipakai tanpa internet.</p>
           </div>
+
           <div id="deviceCheckCard" class="card">
             <div class="card-head">
-              <h3>Device Check &amp; Rekomendasi Model</h3>
-              <button class="btn btn-ghost" onclick="loadDeviceCheck(true)">Cek Ulang</button>
+              <h3>Model Aktif &amp; Rekomendasi</h3>
+              <div style="display:flex;gap:6px;align-items:center">
+                <span id="modelHeroStatusPill" class="engine-pill">Belum terpasang</span>
+                <button class="btn btn-ghost" onclick="loadDeviceCheck(true)">Cek Ulang</button>
+              </div>
             </div>
-            <div id="deviceStatsGrid" class="device-grid">
-              <div class="dev-stat"><div class="ds-lbl">Status</div><div class="ds-val">Mendeteksi perangkat...</div></div>
+            <div id="deviceSummaryLine" class="device-pill-bar">
+              <span class="dev-mini-pill">Mendeteksi perangkat...</span>
             </div>
-            <div id="deviceRecBox" class="dev-rec-box" style="display:none">
-              <div style="flex:1;min-width:200px">
+            <div id="deviceRecBox" class="dev-rec-box" style="display:none;margin-bottom:0">
+              <div style="flex:1;min-width:190px">
                 <strong id="deviceRecTitle">Rekomendasi Model</strong>
                 <span id="deviceRecDesc">-</span>
+                <div id="heroDlProg" style="display:none;margin-top:8px">
+                  <div class="progress-bar" style="margin:0"><div id="heroDlProgFill" class="progress-fill" style="width:0%"></div></div>
+                  <div id="heroDlProgText" style="font-size:11.5px;color:var(--muted);margin-top:4px"></div>
+                </div>
               </div>
               <button id="btnDownloadRec" class="btn btn-accent" onclick="downloadRecommendedModel()">Unduh Rekomendasi</button>
             </div>
-            <div id="deviceWarnBox" class="dev-warn" style="display:none"></div>
-            <div id="deviceCompatList" class="compat-list"></div>
+            <div id="deviceWarnBox" class="dev-warn" style="display:none;margin-top:10px;margin-bottom:0"></div>
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Pilih Model Offline</h3>
+              <span id="unifiedBackendTag" class="engine-pill">Qwen 2.5</span>
+            </div>
+            <div id="unifiedModelsList" class="unified-models"></div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <h3>Pembaruan Aplikasi &amp; Changelog</h3>
-              <span id="updVersionPill" class="engine-pill">v0.5.0</span>
+              <span id="updVersionPill" class="engine-pill">v0.6.0</span>
             </div>
             <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -5317,33 +5831,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <button class="btn btn-ghost" onclick="openChangelogModal()">Lihat Changelog</button>
             </div>
           </div>
-          <div class="card">
-            <div class="card-head">
-              <h3>Mode Mesin AI</h3>
-              <button class="btn btn-ghost" onclick="loadModels();refreshStatus();">Refresh</button>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
-              <div id="backendSwitch" class="mode-switch" style="grid-template-columns:repeat(3,auto);margin:0;min-width:290px">
-                <button class="mode-btn" data-backend="auto" onclick="setBackendMode('auto')">Auto</button>
-                <button class="mode-btn" data-backend="ollama" onclick="setBackendMode('ollama')">Ollama (SAC-Safe)</button>
-                <button class="mode-btn" data-backend="llama" onclick="setBackendMode('llama')">llama-server</button>
+
+          <details id="advancedSetupDetails" class="adv-details">
+            <summary>Pengaturan Lanjutan &amp; Detail Perangkat</summary>
+            <div class="adv-details-body">
+              <div>
+                <div class="adv-subhead">Detail Spesifikasi Perangkat</div>
+                <div id="deviceStatsGrid" class="device-grid">
+                  <div class="dev-stat"><div class="ds-lbl">Status</div><div class="ds-val">Mendeteksi perangkat...</div></div>
+                </div>
               </div>
-              <span id="ollamaConnPill" class="engine-pill"><span class="s-dot"></span>Ollama: memeriksa...</span>
+              <div id="desktopEngineWrap">
+                <div class="adv-subhead">Mesin AI Desktop</div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px">
+                  <div id="backendSwitch" class="mode-switch" style="grid-template-columns:repeat(3,auto);margin:0;min-width:250px">
+                    <button class="mode-btn" data-backend="auto" onclick="setBackendMode('auto')">Auto</button>
+                    <button class="mode-btn" data-backend="ollama" onclick="setBackendMode('ollama')">Ollama</button>
+                    <button class="mode-btn" data-backend="llama" onclick="setBackendMode('llama')">llama-server</button>
+                  </div>
+                  <span id="ollamaConnPill" class="engine-pill"><span class="s-dot"></span>Ollama: memeriksa...</span>
+                </div>
+                <div id="engineStrip" class="engine-strip" style="margin-bottom:12px"></div>
+                <div class="adv-subhead">Model Suara Offline (Whisper / Piper)</div>
+                <div id="voiceModelsGrid" class="models-grid"></div>
+              </div>
             </div>
-            <div id="engineStrip" class="engine-strip"></div>
-          </div>
-
-          <div class="card-head" style="margin-top:4px">
-            <h3 style="font-size:15px">Model Ollama (SAC-Safe Windows 11)</h3>
-            <span style="font-size:12px;color:var(--muted)">Direkomendasikan agar Smart App Control tetap ON</span>
-          </div>
-          <div id="ollamaGrid" class="models-grid"></div>
-
-          <div class="card-head" style="margin-top:6px">
-            <h3 style="font-size:15px">Model GGUF &amp; Suara Offline</h3>
-            <span style="font-size:12px;color:var(--muted)">Untuk mode llama-server / Whisper / Piper</span>
-          </div>
-          <div id="modelsGrid" class="models-grid"></div>
+          </details>
         </div>
       </div>
     </section>
@@ -5353,6 +5866,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button class="mnav-item active" data-tab="chat" onclick="showTab('chat')" title="Chat">
         <svg class="ico" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       </button>
+      <button class="mnav-item" data-tab="memory" onclick="showTab('memory')" title="Memori &amp; Brief">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 2a4 4 0 0 0-4 4v1a3 3 0 0 0-2 5.2A3.5 3.5 0 0 0 8.5 18H10v2a2 2 0 0 0 4 0v-2h1.5a3.5 3.5 0 0 0 2.5-5.8A3 3 0 0 0 16 7V6a4 4 0 0 0-4-4z"/></svg>
+      </button>
       <button class="mnav-item" data-tab="proactive" onclick="showTab('proactive')" title="Proactive &amp; Tasks">
         <svg class="ico" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span id="mnavAlertDot" class="mnav-dot"></span>
@@ -5360,7 +5876,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button class="mnav-item" data-tab="files" onclick="showTab('files')" title="Knowledge &amp; Files">
         <svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
       </button>
-      <button class="mnav-item" data-tab="models" onclick="showTab('models')" title="Models &amp; Device">
+      <button class="mnav-item" data-tab="models" onclick="showTab('models')" title="Model &amp; Unduhan">
         <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
       </button>
     </nav>
@@ -5471,6 +5987,11 @@ function applyTheme(theme) {
     ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
     : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
   try { localStorage.setItem(STORAGE_THEME, t); } catch (e) {}
+  try {
+    if (window.KitaPelitaAndroid && typeof window.KitaPelitaAndroid.setTheme === 'function') {
+      window.KitaPelitaAndroid.setTheme(t === 'dark');
+    }
+  } catch (e) {}
 }
 
 function toggleTheme() {
@@ -5686,6 +6207,7 @@ function showTab(name) {
   document.getElementById('topbar').classList.toggle('lined', name !== 'chat');
   closeMobileSidebar();
   closeComposerMenu();
+  if (name === 'memory') { loadMemory(); }
   if (name === 'proactive') { loadAlerts(); loadTasks(); loadReminders(); }
   if (name === 'files') { loadFiles(); }
   if (name === 'map') { initMapView(); }
@@ -5701,6 +6223,7 @@ function renderStatus(data) {
   state.docsCount = (data.rag && data.rag.docs) ? data.rag.docs.length : 0;
   if (data.update) renderUpdateState(data.update);
   if (data.device) renderDeviceCheck(data.device);
+  if (data.memory) updateMemoryBadge(data.memory);
 
   document.getElementById('btnDaily').classList.toggle('active', state.profile === 'daily_life');
   document.getElementById('btnOffice').classList.toggle('active', state.profile === 'office');
@@ -5863,6 +6386,7 @@ function toggleSpeak() {
 
 /* ---- Render Chat Thread ---- */
 function renderChatArea() {
+  flushActiveTyping();
   const conv = getCurrentConv();
   const welcome = document.getElementById('welcomeView');
   const thread = document.getElementById('threadView');
@@ -5882,7 +6406,58 @@ function renderChatArea() {
   scrollChatBottom();
 }
 
-function appendMessageEl(role, content, meta = {}) {
+let activeTypingStop = null;
+function flushActiveTyping() {
+  if (activeTypingStop) {
+    const fn = activeTypingStop;
+    activeTypingStop = null;
+    fn();
+  }
+}
+
+function animateAiReply(proseEl, content, onDone) {
+  flushActiveTyping();
+  const full = String(content || '');
+  if (!full || full.length <= 8) {
+    proseEl.innerHTML = renderMarkdown(full);
+    if (onDone) onDone();
+    return;
+  }
+  const step = Math.max(4, Math.ceil(full.length / 85));
+  let pos = 0;
+  let frame = 0;
+  let rafId = null;
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (activeTypingStop === finish) activeTypingStop = null;
+    proseEl.innerHTML = renderMarkdown(full);
+    if (onDone) onDone();
+  };
+  activeTypingStop = finish;
+  const cs = document.getElementById('chatScroll');
+  const tick = () => {
+    if (finished) return;
+    pos = Math.min(full.length, pos + step);
+    frame += 1;
+    if (pos >= full.length) {
+      finish();
+      return;
+    }
+    if (frame % 2 === 1) {
+      const stick = cs ? (cs.scrollHeight - cs.scrollTop - cs.clientHeight < 140) : false;
+      proseEl.innerHTML = renderMarkdown(full.slice(0, pos)) + '<span class="typing-cursor"></span>';
+      if (stick && cs) cs.scrollTop = cs.scrollHeight;
+    }
+    rafId = requestAnimationFrame(tick);
+  };
+  proseEl.innerHTML = '<span class="typing-cursor"></span>';
+  rafId = requestAnimationFrame(tick);
+}
+
+function appendMessageEl(role, content, meta = {}, opts = {}) {
   const thread = document.getElementById('threadView');
   if (role === 'system') {
     const n = document.createElement('div');
@@ -5925,17 +6500,31 @@ function appendMessageEl(role, content, meta = {}) {
     body.appendChild(det);
   }
 
+  const shouldAnimate = Boolean(opts && opts.animate && content && String(content).length > 8);
   const prose = document.createElement('div');
   prose.className = 'prose';
-  prose.innerHTML = renderMarkdown(content);
+  if (!shouldAnimate) prose.innerHTML = renderMarkdown(content);
   body.appendChild(prose);
 
+  let skipBtn = null;
+  if (shouldAnimate) {
+    skipBtn = document.createElement('button');
+    skipBtn.type = 'button';
+    skipBtn.className = 'typing-skip';
+    skipBtn.textContent = 'Tampilkan semua';
+    skipBtn.onclick = () => flushActiveTyping();
+    body.appendChild(skipBtn);
+  }
+
+  let chipsEl = null;
   if (meta.saved_files && meta.saved_files.length) {
     const chips = document.createElement('div');
     chips.className = 'file-chips';
     chips.innerHTML = meta.saved_files.map(f =>
       `<a class="file-chip" href="${esc(f.url)}" download><svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg><span>${esc(f.filename)}</span></a>`
     ).join('');
+    if (shouldAnimate) chips.style.display = 'none';
+    chipsEl = chips;
     body.appendChild(chips);
   }
 
@@ -5954,9 +6543,20 @@ function appendMessageEl(role, content, meta = {}) {
     mkAct('Excel (.csv)', '<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>', () => exportContent(content, 'csv')),
     mkAct('Dengar', '<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>', () => speakText(content))
   );
+  if (shouldAnimate) acts.style.display = 'none';
   body.appendChild(acts);
   row.append(av, body);
   thread.appendChild(row);
+  if (shouldAnimate) {
+    av.classList.add('thinking');
+    animateAiReply(prose, content, () => {
+      av.classList.remove('thinking');
+      if (skipBtn) skipBtn.remove();
+      if (chipsEl) chipsEl.style.display = '';
+      acts.style.display = '';
+      scrollChatBottom();
+    });
+  }
   return row;
 }
 
@@ -5969,7 +6569,7 @@ function appendTypingIndicator() {
   const row = document.createElement('div');
   row.className = 'turn-ai';
   row.id = 'typingRow';
-  row.innerHTML = `<div class="ai-avatar">${SPARK_SVG}</div><div class="ai-content"><div class="typing-wrap"><div class="typing-dots"><span></span><span></span><span></span></div><span id="typingLabel" class="typing-label">Sedang berpikir... (0d)</span><button type="button" class="typing-cancel" onclick="cancelActiveChat()">Batal</button></div></div>`;
+  row.innerHTML = `<div class="ai-avatar thinking">${SPARK_SVG}</div><div class="ai-content"><div class="typing-wrap"><div class="typing-dots"><span></span><span></span><span></span></div><span id="typingLabel" class="typing-label">Sedang berpikir... (0d)</span><button type="button" class="typing-cancel" onclick="cancelActiveChat()">Batal</button></div></div>`;
   thread.appendChild(row);
   scrollChatBottom();
   const startedAt = Date.now();
@@ -6037,6 +6637,7 @@ async function exportContent(content, fmt) {
 
 async function sendMessage(overrideText = null) {
   if (state.sending) return;
+  flushActiveTyping();
   const txt = (overrideText !== null ? overrideText : promptEl.value).trim();
   if (!txt) return;
   if (overrideText === null) { promptEl.value = ''; autoGrow(promptEl); }
@@ -6097,7 +6698,7 @@ async function sendMessage(overrideText = null) {
       refreshStatus();
     } else {
       conv.messages.push({ role: 'assistant', content: res.reply, meta: res });
-      appendMessageEl('assistant', res.reply, res);
+      appendMessageEl('assistant', res.reply, res, { animate: true });
       if (state.speakEnabled) speakText(res.reply);
     }
     saveConvs();
@@ -6361,6 +6962,16 @@ function compatBadgeHtml(idOrOllama) {
 function renderDeviceCheck(dev) {
   if (!dev) return;
   state.device = dev;
+
+  const sumBar = document.getElementById('deviceSummaryLine');
+  if (sumBar) {
+    const pills = [];
+    if (dev.device_name || dev.os_label) pills.push(dev.device_name || dev.os_label);
+    if (dev.ram_total_gb) pills.push(`RAM ${dev.ram_total_gb} GB`);
+    if (dev.storage_free_gb) pills.push(`Sisa ${dev.storage_free_gb} GB`);
+    sumBar.innerHTML = pills.map(p => `<span class="dev-mini-pill">${esc(p)}</span>`).join('');
+  }
+
   const stats = document.getElementById('deviceStatsGrid');
   if (stats) {
     const gpuTxt = dev.gpu_vram_gb > 0 ? `${dev.gpu_name} (${dev.gpu_vram_gb} GB)` : (dev.gpu_name || 'CPU-only');
@@ -6373,6 +6984,10 @@ function renderDeviceCheck(dev) {
       ['Profil Perangkat', dev.tier_label || '-']
     ].map(([k, v]) => `<div class="dev-stat"><div class="ds-lbl">${esc(k)}</div><div class="ds-val">${esc(v)}</div></div>`).join('');
   }
+
+  const deskWrap = document.getElementById('desktopEngineWrap');
+  if (deskWrap) deskWrap.style.display = dev.is_mobile ? 'none' : 'block';
+
   const recBox = document.getElementById('deviceRecBox');
   if (recBox) {
     recBox.style.display = 'flex';
@@ -6387,18 +7002,6 @@ function renderDeviceCheck(dev) {
     } else {
       warnBox.style.display = 'none';
     }
-  }
-  const cList = document.getElementById('deviceCompatList');
-  if (cList) {
-    cList.innerHTML = (dev.models || []).map(m => `
-      <div class="compat-row">
-        <div style="flex:1;min-width:190px">
-          <div class="cr-name">${esc(m.name)} <span style="font-weight:400;color:var(--muted);font-size:11.5px">(${esc(m.size_label)} • ~${m.ram_need_gb} GB RAM)</span></div>
-          <div class="cr-sub">${esc(m.reason || '')}</div>
-        </div>
-        <span class="compat-badge ${esc(m.status)}">${esc(COMPAT_LABEL[m.status] || m.status)}</span>
-      </div>
-    `).join('');
   }
 }
 
@@ -6427,6 +7030,8 @@ async function loadModels() {
   try {
     const data = await api('/api/models');
     if (data.device) renderDeviceCheck(data.device);
+    const dev = data.device || state.device || {};
+    const isMobileDev = Boolean(dev.is_mobile);
     const mode = data.backend_mode || 'auto';
     document.querySelectorAll('#backendSwitch button').forEach(b => {
       b.classList.toggle('active', b.dataset.backend === mode);
@@ -6434,126 +7039,165 @@ async function loadModels() {
 
     const oll = data.ollama || {};
     const connPill = document.getElementById('ollamaConnPill');
-    const hostLabel = String(oll.url || '127.0.0.1:11434').replace(/^https?:\/\//i, '');
-    if (oll.reachable) {
-      connPill.innerHTML = `<span class="s-dot ok"></span>Ollama aktif (${esc(hostLabel)})`;
-    } else if (oll.cli_found) {
-      connPill.innerHTML = `<span class="s-dot warn"></span>Ollama terpasang (belum jalan)`;
-    } else {
-      connPill.innerHTML = `<span class="s-dot err"></span>Ollama belum terpasang`;
+    if (connPill) {
+      const hostLabel = String(oll.url || '127.0.0.1:11434').replace(/^https?:\/\//i, '');
+      if (oll.reachable) {
+        connPill.innerHTML = `<span class="s-dot ok"></span>Ollama aktif (${esc(hostLabel)})`;
+      } else if (oll.cli_found) {
+        connPill.innerHTML = `<span class="s-dot warn"></span>Ollama terpasang (belum jalan)`;
+      } else {
+        connPill.innerHTML = `<span class="s-dot err"></span>Ollama belum terpasang`;
+      }
     }
 
     const eng = data.engines || {};
-    document.getElementById('engineStrip').innerHTML = [
-      ['Ollama (SAC-Safe)', eng.ollama],
-      ['llama-server', eng.llama],
-      ['whisper-cli (Mic)', eng.whisper],
-      ['piper (TTS)', eng.piper]
-    ].map(([name, ok]) =>
-      `<span class="engine-pill"><span class="s-dot ${ok ? 'ok' : 'err'}"></span>${esc(name)}: <strong>${ok ? 'Siap' : 'Belum ada'}</strong></span>`
-    ).join('');
+    const engStrip = document.getElementById('engineStrip');
+    if (engStrip) {
+      engStrip.innerHTML = [
+        ['Ollama', eng.ollama],
+        ['llama-server', eng.llama],
+        ['whisper-cli', eng.whisper],
+        ['piper', eng.piper]
+      ].map(([name, ok]) =>
+        `<span class="engine-pill"><span class="s-dot ${ok ? 'ok' : 'err'}"></span>${esc(name)}: <strong>${ok ? 'Siap' : 'Belum ada'}</strong></span>`
+      ).join('');
+    }
+
+    const useOllama = !isMobileDev && (mode === 'ollama' || (mode === 'auto' && oll.reachable));
+    const backendTag = document.getElementById('unifiedBackendTag');
+    if (backendTag) backendTag.textContent = useOllama ? 'Ollama (Lokal)' : 'Qwen 2.5 GGUF';
 
     let anyDownloading = false;
+    let activeDl = null;
+    let activeItemName = '';
 
-    // 1. Ollama catalog cards
-    const ollGrid = document.getElementById('ollamaGrid');
-    ollGrid.innerHTML = (oll.catalog || []).map(item => {
-      const pull = item.pull || {};
-      const downloading = pull.state === 'downloading';
-      if (downloading) anyDownloading = true;
-      const pct = pull.percent || 0;
-      const statusBadge = item.active
-        ? '<span class="mc-tag ok">Aktif</span>'
-        : (item.installed ? '<span class="mc-tag ok">Terpasang</span>' : `<span class="mc-tag">${esc(item.size_label)}</span>`);
-      let actions = '';
-      if (downloading) {
-        actions = `<span class="mc-meta">${pct}% &bull; ${esc(pull.status_text || 'Mengunduh...')}</span>`;
-      } else if (item.installed) {
-        if (!item.active) {
-          actions = `<button class="btn btn-primary" onclick="selectOllamaModel('${esc(item.name)}')">Pakai Model Ini</button>` +
-                    `<span class="mc-meta">${item.installed_mb} MB</span>`;
-        } else {
-          actions = `<span class="mc-meta">Dipakai aktif (${item.installed_mb} MB)</span>`;
+    const unifiedRows = [];
+    if (useOllama) {
+      for (const item of (oll.catalog || [])) {
+        const pull = item.pull || {};
+        const downloading = pull.state === 'downloading';
+        if (downloading) {
+          anyDownloading = true;
+          activeDl = { name: item.title || item.name, pct: pull.percent || 0, sub: pull.status_text || 'Mengunduh...' };
         }
-      } else if (!oll.reachable) {
-        actions = `<span class="mc-meta">Jalankan Ollama / setup_everydai.py dulu</span>`;
-      } else {
-        actions = `<button class="btn btn-accent" onclick="pullOllama('${esc(item.name)}')">Unduh via Ollama</button>`;
-      }
-      if (pull.state === 'error' && pull.error) {
-        actions += `<span style="font-size:11.5px;color:var(--danger);width:100%">Error: ${esc(pull.error)}</span>`;
-      }
-      return `
-        <div class="model-card ${item.active ? 'active' : ''}">
-          <div class="mc-top">
-            <div>
-              <h3>${esc(item.title)}</h3>
-              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compatBadgeHtml(item.name)}</div>
-            </div>
-            ${statusBadge}
-          </div>
-          <p class="mc-desc">${esc(item.desc)}</p>
-          ${downloading ? `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>` : ''}
-          <div class="mc-actions">${actions}</div>
-        </div>`;
-    }).join('');
-
-    // 2. GGUF / Whisper / Piper catalog cards
-    const grid = document.getElementById('modelsGrid');
-    grid.innerHTML = (data.catalog || []).map(item => {
-      const dl = item.download || {};
-      const downloading = dl.state === 'downloading';
-      if (downloading) anyDownloading = true;
-      const pct = dl.percent || 0;
-      const mbDone = ((dl.downloaded_bytes || 0) / (1024 * 1024)).toFixed(1);
-      const mbTotal = ((dl.total_bytes || 0) / (1024 * 1024)).toFixed(1);
-      const statusBadge = item.active
-        ? '<span class="mc-tag ok">Aktif</span>'
-        : (item.installed ? '<span class="mc-tag ok">Terpasang</span>' : `<span class="mc-tag">${esc(item.size_label)}</span>`);
-      let actions = '';
-      if (downloading) {
-        actions = `<button class="btn btn-danger" onclick="cancelModel('${esc(item.id)}')">Batal</button>` +
-                  `<span class="mc-meta">${pct}% (${mbDone}/${mbTotal} MB) &bull; ${dl.speed_mbps || 0} MB/s</span>`;
-      } else if (item.installed) {
-        if (item.kind === 'llm' && !item.active) {
-          actions = `<button class="btn btn-primary" onclick="selectModel('${esc(item.filename)}')">Pakai Model Ini</button>`;
+        if (item.active) activeItemName = item.title || item.name;
+        const pct = pull.percent || 0;
+        let btnHtml = '';
+        if (downloading) {
+          btnHtml = `<span class="um-size">${pct}%</span>`;
+        } else if (item.active) {
+          btnHtml = `<span class="mc-tag ok">Aktif</span>`;
+        } else if (item.installed) {
+          btnHtml = `<button class="btn btn-primary" onclick="selectOllamaModel('${esc(item.name)}')">Pakai</button>`;
+        } else if (!oll.reachable) {
+          btnHtml = `<span class="um-size">Jalankan Ollama dulu</span>`;
         } else {
-          actions = `<span class="mc-meta">Tersimpan (${item.installed_mb} MB)</span>`;
+          btnHtml = `<button class="btn btn-accent" onclick="pullOllama('${esc(item.name)}')">Unduh</button>`;
         }
-      } else {
-        actions = `<button class="btn btn-accent" onclick="downloadModel('${esc(item.id)}')">Unduh ${esc(item.size_label)}</button>`;
-      }
-      if (dl.state === 'error' && dl.error) {
-        actions += `<span style="font-size:11.5px;color:var(--danger);width:100%">Error: ${esc(dl.error)}</span>`;
-      }
-      const compat = item.kind === 'llm' ? compatBadgeHtml(item.id) : '';
-      return `
-        <div class="model-card ${item.active ? 'active' : ''}">
-          <div class="mc-top">
-            <div>
-              <h3>${esc(item.name)}</h3>
-              <div class="mc-meta" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:2px">${esc(item.tag)} ${compat}</div>
+        const compat = compatBadgeHtml(item.name);
+        const desc = (item.desc || '').trim();
+        unifiedRows.push(`
+          <div class="um-row ${item.active ? 'active' : ''}">
+            <div class="um-top">
+              <div class="um-info">
+                <div class="um-title">${esc(item.title || item.name)} <span class="um-size">${esc(item.size_label || '')}</span> ${compat}</div>
+                <div class="um-desc">${esc(desc)}${item.installed && !item.active ? ` • Terpasang (${item.installed_mb} MB)` : ''}</div>
+              </div>
+              <div class="um-actions">${btnHtml}</div>
             </div>
-            ${statusBadge}
-          </div>
-          <p class="mc-desc">${esc(item.desc)}</p>
-          ${downloading ? `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>` : ''}
-          <div class="mc-actions">${actions}</div>
-        </div>`;
-    }).join('');
+            ${downloading ? `<div class="progress-bar" style="margin:0"><div class="progress-fill" style="width:${pct}%"></div></div><div class="um-prog-meta"><span>${esc(pull.status_text || 'Mengunduh...')}</span><span>${pct}%</span></div>` : ''}
+            ${pull.state === 'error' && pull.error ? `<div style="font-size:11.5px;color:var(--danger)">Error: ${esc(pull.error)}</div>` : ''}
+          </div>`);
+      }
+    } else {
+      for (const item of (data.catalog || []).filter(i => i.kind === 'llm')) {
+        const dl = item.download || {};
+        const downloading = dl.state === 'downloading';
+        const pct = dl.percent || 0;
+        const mbDone = ((dl.downloaded_bytes || 0) / (1024 * 1024)).toFixed(1);
+        const mbTotal = ((dl.total_bytes || 0) / (1024 * 1024)).toFixed(1);
+        if (downloading) {
+          anyDownloading = true;
+          activeDl = { name: item.name, pct, sub: `${mbDone}/${mbTotal} MB • ${dl.speed_mbps || 0} MB/s` };
+        }
+        if (item.active) activeItemName = item.name;
+        let btnHtml = '';
+        if (downloading) {
+          btnHtml = `<button class="btn btn-danger" onclick="cancelModel('${esc(item.id)}')">Batal</button>`;
+        } else if (item.active) {
+          btnHtml = `<span class="mc-tag ok">Aktif</span>`;
+        } else if (item.installed) {
+          btnHtml = `<button class="btn btn-primary" onclick="selectModel('${esc(item.filename)}')">Pakai</button>`;
+        } else {
+          btnHtml = `<button class="btn btn-accent" onclick="downloadModel('${esc(item.id)}')">Unduh</button>`;
+        }
+        const compat = compatBadgeHtml(item.id);
+        unifiedRows.push(`
+          <div class="um-row ${item.active ? 'active' : ''}">
+            <div class="um-top">
+              <div class="um-info">
+                <div class="um-title">${esc(item.name)} <span class="um-size">${esc(item.size_label || '')}</span> ${compat}</div>
+                <div class="um-desc">${esc(item.desc || '')}${item.installed && !item.active ? ` • Terpasang (${item.installed_mb} MB)` : ''}</div>
+              </div>
+              <div class="um-actions">${btnHtml}</div>
+            </div>
+            ${downloading ? `<div class="progress-bar" style="margin:0"><div class="progress-fill" style="width:${pct}%"></div></div><div class="um-prog-meta"><span>${mbDone} / ${mbTotal} MB (${dl.speed_mbps || 0} MB/s)</span><span>${pct}%</span></div>` : ''}
+            ${dl.state === 'error' && dl.error ? `<div style="font-size:11.5px;color:var(--danger)">Error: ${esc(dl.error)}</div>` : ''}
+          </div>`);
+      }
+    }
 
-    // Sync inline banner progress if visible (track whichever model is downloading)
-    const activeOllDl = (oll.catalog || []).find(i => i.pull && i.pull.state === 'downloading');
-    const activeGgufDl = (data.catalog || []).find(i => i.download && i.download.state === 'downloading');
-    if (activeOllDl) {
+    const uList = document.getElementById('unifiedModelsList');
+    if (uList) uList.innerHTML = unifiedRows.join('') || '<div style="font-size:13px;color:var(--muted)">Daftar model belum tersedia.</div>';
+
+    const vGrid = document.getElementById('voiceModelsGrid');
+    if (vGrid && !isMobileDev) {
+      const voiceItems = (data.catalog || []).filter(i => i.kind !== 'llm');
+      vGrid.innerHTML = voiceItems.map(item => {
+        const dl = item.download || {};
+        const downloading = dl.state === 'downloading';
+        if (downloading) anyDownloading = true;
+        const pct = dl.percent || 0;
+        let actions = '';
+        if (downloading) actions = `<button class="btn btn-danger" onclick="cancelModel('${esc(item.id)}')">Batal</button><span class="mc-meta">${pct}%</span>`;
+        else if (item.installed) actions = `<span class="mc-meta">Tersimpan (${item.installed_mb} MB)</span>`;
+        else actions = `<button class="btn btn-accent" onclick="downloadModel('${esc(item.id)}')">Unduh ${esc(item.size_label)}</button>`;
+        return `<div class="model-card"><div class="mc-top"><div><h3>${esc(item.name)}</h3><div class="mc-meta">${esc(item.tag || '')}</div></div><span class="mc-tag">${esc(item.size_label)}</span></div><p class="mc-desc">${esc(item.desc || '')}</p>${downloading ? `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>` : ''}<div class="mc-actions">${actions}</div></div>`;
+      }).join('');
+    }
+
+    const heroPill = document.getElementById('modelHeroStatusPill');
+    if (heroPill) {
+      if (activeItemName) {
+        heroPill.innerHTML = `<span class="s-dot ok"></span>Aktif: ${esc(activeItemName)}`;
+      } else if (activeDl) {
+        heroPill.innerHTML = `<span class="s-dot warn"></span>Mengunduh ${activeDl.pct}%`;
+      } else {
+        heroPill.innerHTML = `<span class="s-dot err"></span>Belum terpasang`;
+      }
+    }
+    const heroProg = document.getElementById('heroDlProg');
+    const recBtn = document.getElementById('btnDownloadRec');
+    if (activeDl && heroProg) {
+      heroProg.style.display = 'block';
+      document.getElementById('heroDlProgFill').style.width = `${activeDl.pct}%`;
+      document.getElementById('heroDlProgText').textContent = `Mengunduh ${activeDl.name} — ${activeDl.pct}% (${activeDl.sub})`;
+      if (recBtn) recBtn.style.display = 'none';
+    } else if (heroProg) {
+      heroProg.style.display = 'none';
+      if (recBtn) {
+        const recId = useOllama ? dev.recommended_ollama : dev.recommended_gguf_id;
+        const alreadyInstalled = useOllama
+          ? (oll.catalog || []).some(i => i.name === recId && i.installed)
+          : (data.catalog || []).some(i => i.id === recId && i.installed);
+        recBtn.style.display = alreadyInstalled ? 'none' : 'inline-flex';
+      }
+    }
+
+    if (activeDl) {
       document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${activeOllDl.pull.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeOllDl.name} via Ollama... ${activeOllDl.pull.percent || 0}%`;
-      document.getElementById('btnQuickDl').style.display = 'none';
-    } else if (activeGgufDl) {
-      document.getElementById('setupProg').style.display = 'block';
-      document.getElementById('setupProgFill').style.width = `${activeGgufDl.download.percent || 0}%`;
-      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeGgufDl.name}... ${activeGgufDl.download.percent || 0}% (${activeGgufDl.download.speed_mbps || 0} MB/s)`;
+      document.getElementById('setupProgFill').style.width = `${activeDl.pct}%`;
+      document.getElementById('setupBannerText').textContent = `Mengunduh ${activeDl.name}... ${activeDl.pct}%`;
       document.getElementById('btnQuickDl').style.display = 'none';
     }
 
@@ -6561,6 +7205,167 @@ async function loadModels() {
       stopModelsPoll();
     }
   } catch (e) {}
+}
+
+/* ---- Local Memory & Brief AI ---- */
+const BRIEF_PRESETS = {
+  casual: 'Jawab singkat, santai, langsung ke inti dalam Bahasa Indonesia yang natural. Pakai poin seperlunya saja.',
+  formal: 'Jawab dengan Bahasa Indonesia yang rapi, terstruktur, dan profesional. Gunakan heading atau tabel bila relevan.',
+  ops: 'Fokus pada angka akurat, cek stok/kas/dokumen lokal terlebih dahulu, dan siapkan format siap-Excel atau siap-Word dengan satuan Rupiah yang jelas.'
+};
+
+function updateMemoryBadge(mem) {
+  const cnt = (mem && typeof mem.count === 'number') ? mem.count : 0;
+  const badge = document.getElementById('memoryBadge');
+  if (badge) {
+    badge.textContent = String(cnt);
+    badge.style.display = cnt > 0 ? 'inline-block' : 'none';
+  }
+}
+
+function renderMemory(mem) {
+  if (!mem) return;
+  const enabled = mem.enabled !== false;
+  const enBtn = document.getElementById('memEnabledBtn');
+  if (enBtn) {
+    enBtn.classList.toggle('on', enabled);
+    enBtn.textContent = enabled ? 'Memori: Aktif' : 'Memori: Nonaktif';
+  }
+  const briefEl = document.getElementById('memBriefInput');
+  if (briefEl && document.activeElement !== briefEl) {
+    briefEl.value = mem.brief || '';
+  }
+  updateBriefCounter();
+  const items = Array.isArray(mem.items) ? mem.items : [];
+  const cntLbl = document.getElementById('memCountLabel');
+  if (cntLbl) cntLbl.textContent = `(${items.length})`;
+  const clearBtn = document.getElementById('memClearAllBtn');
+  if (clearBtn) clearBtn.style.display = items.length > 0 ? 'inline-flex' : 'none';
+  const listEl = document.getElementById('memItemList');
+  if (listEl) {
+    if (!items.length) {
+      listEl.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:6px 2px">Belum ada memori tersimpan. Tambahkan info tentang dirimu, kebiasaan kerja, atau catatan penting agar AI lebih nyambung.</div>';
+    } else {
+      listEl.innerHTML = items.map(it => `
+        <div class="mem-item">
+          <div class="mem-item-body">
+            <div class="mem-item-meta">
+              <span class="mem-cat-tag">${esc(it.category || 'profil')}</span>
+              <span class="mem-item-time">${esc(it.created_at || '')}</span>
+            </div>
+            <div class="mem-item-text">${esc(it.text || '')}</div>
+          </div>
+          <button type="button" class="mem-del-btn" onclick="deleteMemoryItem('${esc(it.id)}')" title="Hapus memori">&times;</button>
+        </div>
+      `).join('');
+    }
+  }
+  updateMemoryBadge({ count: items.length, enabled });
+}
+
+function updateBriefCounter() {
+  const el = document.getElementById('memBriefInput');
+  const c = document.getElementById('memBriefCount');
+  if (el && c) c.textContent = `${el.value.length} / 1500 karakter`;
+}
+
+function applyBriefPreset(key) {
+  const el = document.getElementById('memBriefInput');
+  if (!el || !BRIEF_PRESETS[key]) return;
+  el.value = BRIEF_PRESETS[key];
+  updateBriefCounter();
+  el.focus();
+}
+
+async function loadMemory() {
+  try {
+    const res = await api('/api/memory');
+    if (res.ok) renderMemory(res);
+  } catch (e) {}
+}
+
+async function toggleMemoryEnabled() {
+  const btn = document.getElementById('memEnabledBtn');
+  const next = !(btn && btn.classList.contains('on'));
+  const res = await api('/api/memory/brief', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: next })
+  });
+  if (res.ok) {
+    renderMemory(res);
+    showToast(next ? 'Memori lokal diaktifkan' : 'Memori lokal dinonaktifkan sementara');
+  }
+}
+
+async function saveMemoryBrief() {
+  const el = document.getElementById('memBriefInput');
+  const res = await api('/api/memory/brief', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ brief: el ? el.value : '' })
+  });
+  if (res.ok) {
+    renderMemory(res);
+    showToast('Brief lokal tersimpan');
+  }
+}
+
+async function addMemoryItem() {
+  const inp = document.getElementById('memItemInput');
+  const cat = document.getElementById('memItemCat');
+  const txt = inp ? inp.value.trim() : '';
+  if (!txt) { showToast('Tulis isi memori dulu'); return; }
+  const res = await api('/api/memory/item', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: txt, category: cat ? cat.value : 'profil' })
+  });
+  if (res.ok) {
+    if (inp) inp.value = '';
+    renderMemory(res);
+    showToast('Memori tersimpan lokal');
+  } else {
+    showToast(res.error || 'Gagal menyimpan memori');
+  }
+}
+
+async function deleteMemoryItem(id) {
+  const res = await api('/api/memory/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  if (res.ok) renderMemory(res);
+}
+
+async function clearAllMemory() {
+  const res = await api('/api/memory/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clear_all: true })
+  });
+  if (res.ok) {
+    renderMemory(res);
+    showToast('Semua memori lokal dihapus');
+  }
+}
+
+/* ---- Mobile Keyboard Detector (keeps top bar & chat clean when typing) ---- */
+function initKeyboardDetector() {
+  const syncKb = () => {
+    const mobile = isMobile();
+    const vv = window.visualViewport;
+    const focused = document.activeElement && document.activeElement.id === 'prompt';
+    const shrunk = vv ? (vv.height < window.innerHeight * 0.78) : false;
+    document.body.classList.toggle('kb-open', Boolean(mobile && (shrunk || focused)));
+  };
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', syncKb);
+  window.addEventListener('resize', syncKb);
+  promptEl.addEventListener('focus', () => { syncKb(); setTimeout(syncKb, 200); });
+  promptEl.addEventListener('blur', () => setTimeout(syncKb, 120));
+  const briefEl = document.getElementById('memBriefInput');
+  if (briefEl) briefEl.addEventListener('input', updateBriefCounter);
 }
 
 function startModelsPoll() {
@@ -6946,7 +7751,9 @@ function bindMapEvents() {
   try { applyTheme(localStorage.getItem(STORAGE_THEME) || 'light'); } catch (e) { applyTheme('light'); }
   loadConvs();
   syncSidebarBtn();
+  initKeyboardDetector();
   await refreshStatus();
+  loadMemory();
   renderChatArea();
   renderHistoryList();
   await loadAlerts();
@@ -7058,6 +7865,10 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None, restart_cb: Any = None)
 
                 if path == "/api/tasks":
                     self._send_json(HTTPStatus.OK, {"ok": True, "tasks": app.tasks.list_tasks()})
+                    return
+
+                if path == "/api/memory":
+                    self._send_json(HTTPStatus.OK, app.memory.get_state())
                     return
 
                 if path == "/api/reminders":
@@ -7196,6 +8007,24 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None, restart_cb: Any = None)
                 if path == "/api/alerts/dismiss":
                     ok = app.watcher.dismiss_alert(str(body.get("id", "")))
                     self._send_json(HTTPStatus.OK, {"ok": ok})
+                    return
+
+                if path == "/api/memory/brief":
+                    brief_val = body.get("brief") if "brief" in body else None
+                    enabled_val = body.get("enabled") if "enabled" in body else None
+                    self._send_json(HTTPStatus.OK, app.memory.set_brief(brief=brief_val, enabled=enabled_val))
+                    return
+
+                if path == "/api/memory/item":
+                    res = app.memory.add_item(str(body.get("text", "")), str(body.get("category", "profil")))
+                    code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
+                    self._send_json(code, res)
+                    return
+
+                if path == "/api/memory/delete":
+                    clear_all = bool(body.get("clear_all", False))
+                    item_id = str(body.get("id", "")).strip()
+                    self._send_json(HTTPStatus.OK, app.memory.delete_item(item_id=item_id, clear_all=clear_all))
                     return
 
                 if path == "/api/reminders":

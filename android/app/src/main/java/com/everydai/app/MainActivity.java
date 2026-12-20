@@ -5,11 +5,17 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -27,19 +33,65 @@ import java.nio.charset.StandardCharsets;
 /**
  * Full-screen mobile-responsive WebView host for KitaPelita.
  * Extracts bundled offline docs on first launch, runs LocalServer on 127.0.0.1,
- * handles 1-2 click in-app APK updates via ApkFileProvider, and manages back navigation.
+ * handles Android 15 edge-to-edge insets, JS theme sync for system bars,
+ * 1-2 click in-app APK updates via ApkFileProvider, and back navigation.
  */
 public class MainActivity extends Activity {
+    private FrameLayout rootView;
     private WebView webView;
     private LocalServer localServer;
 
+    private final class AndroidBridge {
+        @JavascriptInterface
+        public void setTheme(final boolean dark) {
+            runOnUiThread(() -> applySystemBarsTheme(dark));
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarsTheme(boolean dark) {
+        int shellColor = Color.parseColor(dark ? "#141311" : "#FAF7F2");
+        int navColor = Color.parseColor(dark ? "#1B1918" : "#FCFBF8");
+        if (rootView != null) rootView.setBackgroundColor(shellColor);
+        if (webView != null) webView.setBackgroundColor(shellColor);
+        Window win = getWindow();
+        if (win == null) return;
+        win.setStatusBarColor(shellColor);
+        win.setNavigationBarColor(navColor);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController ctrl = win.getInsetsController();
+            if (ctrl != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else {
+            View decor = win.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (dark) {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            } else {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
+    @SuppressWarnings("deprecation")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#FAF7F2"));
+        rootView = new FrameLayout(this);
+        rootView.setBackgroundColor(Color.parseColor("#FAF7F2"));
+        rootView.setFitsSystemWindows(false);
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#FAF7F2"));
@@ -59,6 +111,7 @@ public class MainActivity extends Activity {
         ws.setDisplayZoomControls(false);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
+        webView.addJavascriptInterface(new AndroidBridge(), "KitaPelitaAndroid");
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -67,8 +120,30 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(webView);
-        setContentView(root);
+        rootView.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets sys = insets.getInsets(
+                        WindowInsets.Type.systemBars()
+                                | WindowInsets.Type.displayCutout()
+                                | WindowInsets.Type.ime()
+                );
+                v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
+                return WindowInsets.CONSUMED;
+            } else {
+                v.setPadding(
+                        insets.getSystemWindowInsetLeft(),
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(),
+                        insets.getSystemWindowInsetBottom()
+                );
+                return insets.consumeSystemWindowInsets();
+            }
+        });
+
+        rootView.addView(webView);
+        setContentView(rootView);
+        applySystemBarsTheme(false);
+        rootView.requestApplyInsets();
 
         File baseDir = getFilesDir();
         copyAssetsIfMissing("profiles", new File(baseDir, "profiles"));
