@@ -1,10 +1,10 @@
-# EverydAI — Portable Dual-Profile Offline AI Agent
+# KitaPelita — Portable Dual-Profile Offline AI Agent
 
 Asisten AI lokal 100% **offline (air-gapped)** dengan tampilan modern ala ChatGPT/Claude/Gemini (zero CDN, mode Gelap & Terang, riwayat chat tersimpan lokal, responsif untuk laptop Windows & HP Samsung).
 
 ## Cara Install di Windows 11 (Smart App Control Tetap ON!)
-Gunakan paket **`EverydAI-Windows-SAC-Safe.zip`** (tidak berisi `.exe`, `.dll`, atau `.bat` unsigned sehingga aman terhadap Smart App Control):
-1. Extract `EverydAI-Windows-SAC-Safe.zip` ke folder mana saja (misal `C:\Users\<Nama>\Projects\EverydAI`).
+Gunakan paket **`KitaPelita-Windows-SAC-Safe.zip`** (tidak berisi `.exe`, `.dll`, atau `.bat` unsigned sehingga aman terhadap Smart App Control):
+1. Extract `KitaPelita-Windows-SAC-Safe.zip` ke folder mana saja (misal `C:\Users\<Nama>\Projects\KitaPelita`).
 2. Pastikan **Python 3.10+ resmi** (`python.org`) sudah terpasang.
 3. Buka folder hasil extract → klik address bar → ketik `cmd` (atau PowerShell) → Enter → jalankan:
    ```cmd
@@ -14,7 +14,7 @@ Gunakan paket **`EverydAI-Windows-SAC-Safe.zip`** (tidak berisi `.exe`, `.dll`, 
    - Memasang **Ollama resmi** (via `winget` bila belum ada; atau memberi link resmi `ollama.com/download/windows`).
    - Menyalakan layanan Ollama & mengunduh model **`qwen2.5:1.5b`** (~1,0 GB, sekali saja).
    - Mengindeks seluruh dokumen lokal ke **SQLite FTS5**.
-   - Membuat 1 ikon shortcut Desktop (**EverydAI**) yang langsung memanggil `pythonw.exe` bertanda tangan resmi (tanpa jendela hitam console).
+   - Membuat 1 ikon shortcut Desktop (**KitaPelita**) yang langsung memanggil `pythonw.exe` bertanda tangan resmi (tanpa jendela hitam console).
    - Membuka **jendela aplikasi desktop mandiri** (Edge/Chrome App mode, tanpa tab & tanpa address bar; 100% SAC-Safe).
 4. Untuk menutup server & jendela sekaligus, klik tombol **Keluar** di kiri bawah sidebar.
    *(Kalau ingin membuka sebagai tab browser biasa, tambahkan flag `--browser-tab`.)*
@@ -33,7 +33,7 @@ Gunakan paket **`EverydAI-Windows-SAC-Safe.zip`** (tidak berisi `.exe`, `.dll`, 
 - **Ekspor Excel & Word:** Salin kode/teks, ekspor `.csv` (UTF-8 BOM), dan `.html` (siap dibuka & Save As `.docx` di Word).
 
 ## Mode Alternatif (Linux / macOS / Samsung Termux / Non-SAC Windows)
-- **Windows (bundle `EverydAI-Setup.exe`):** Sudah termasuk Python 3.12 Embeddable + `llama-server.exe` + `whisper-cli.exe` + `piper.exe`.
+- **Windows (bundle `KitaPelita-Setup.exe`):** Sudah termasuk Python 3.12 Embeddable + `llama-server.exe` + `whisper-cli.exe` + `piper.exe`.
 - **Linux / macOS / Samsung Termux:** Jalankan `./run.sh daily_life` atau `./run.sh office`.
 - **Mode uji tanpa model:** `python app.py --profile office --mock-llm --open-browser`.
 

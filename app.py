@@ -60,7 +60,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 PROFILES_DIR = BASE_DIR / "profiles"
 
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.4.0"
 DEFAULT_UPDATE_REPO = "sikhsanf/EverydAI"
 DEFAULT_UPDATE_BRANCH = "main"
 
@@ -3088,7 +3088,7 @@ class ModelDownloadManager:
                 dst = self.base_dir / f["rel_path"]
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 part = dst.with_suffix(dst.suffix + ".part")
-                req = urllib.request.Request(f["url"], headers={"User-Agent": "EverydAI/1.0"})
+                req = urllib.request.Request(f["url"], headers={"User-Agent": "KitaPelita/1.0"})
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     cl_header = resp.headers.get("Content-Length")
                     file_total = int(cl_header) if cl_header and cl_header.isdigit() else 0
@@ -3240,7 +3240,7 @@ class UpdateManager:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "EverydAI-Updater/1.0",
+                "User-Agent": "KitaPelita-Updater/1.0",
                 "Accept": "application/vnd.github+json",
             },
         )
@@ -3352,7 +3352,7 @@ class UpdateManager:
         zip_path = tmp_dir / "repo.zip"
         updated_files: list[str] = []
         try:
-            req = urllib.request.Request(zip_url, headers={"User-Agent": "EverydAI-Updater/1.0"})
+            req = urllib.request.Request(zip_url, headers={"User-Agent": "KitaPelita-Updater/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp, open(zip_path, "wb") as out:
                 shutil.copyfileobj(resp, out)
 
@@ -3572,7 +3572,7 @@ class AgentApp:
         active_tasks = [t for t in self.tasks.list_tasks() if t["status"] in {"queued", "running"}]
         return {
             "ok": True,
-            "brand": "EverydAI",
+            "brand": "KitaPelita",
             "profile": prof,
             "profiles": PROFILES,
             "platform": self.platform.platform_key,
@@ -3616,7 +3616,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
-<title>EverydAI — Offline AI Assistant</title>
+<title>KitaPelita — Offline AI Assistant</title>
 <style>
   :root, [data-theme="dark"] {
     --bg: #212121;
@@ -4671,7 +4671,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="brand-mark">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M12 2.5c.6 5.1 3.4 7.9 8.5 8.5-5.1.6-7.9 3.4-8.5 8.5-.6-5.1-3.4-7.9-8.5-8.5 5.1-.6 7.9-3.4 8.5-8.5z"/></svg>
           </div>
-          <span>EverydAI</span>
+          <span>KitaPelita</span>
         </div>
         <button class="icon-btn" onclick="toggleSidebar()" title="Tutup sidebar">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/></svg>
@@ -4733,7 +4733,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <svg id="themeIcon" class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
             <span id="themeLabel">Mode Terang</span>
           </button>
-          <button class="foot-chip danger" onclick="shutdownServer()" title="Matikan server lokal EverydAI">
+          <button class="foot-chip danger" onclick="shutdownServer()" title="Matikan server lokal KitaPelita">
             <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>
             <span>Keluar</span>
           </button>
@@ -4755,13 +4755,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </button>
       </div>
       <div class="tb-right" style="display:flex;align-items:center;gap:8px">
-        <button id="tbUpdateBtn" class="pill-btn update-ready" style="display:none" onclick="handleTopUpdateClick()" title="Klik untuk update atau restart EverydAI">
+        <button id="tbUpdateBtn" class="pill-btn update-ready" style="display:none" onclick="handleTopUpdateClick()" title="Klik untuk update atau restart KitaPelita">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg>
           <span id="tbUpdateText">Update Tersedia</span>
         </button>
         <button id="tbVersionBtn" class="pill-btn" onclick="openChangelogModal()" title="Lihat versi &amp; Changelog">
           <span id="tbUpdateDot" class="update-dot"></span>
-          <span id="tbVersionText">v0.2.0</span>
+          <span id="tbVersionText">v0.4.0</span>
         </button>
         <button id="tbRagPill" class="pill-btn active" onclick="toggleRag()" title="Gunakan dokumen lokal saat menjawab">
           <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -4823,7 +4823,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
         </div>
-        <div class="composer-caption">EverydAI berjalan 100% lokal di perangkatmu &bull; Tanpa internet &amp; tanpa kirim data keluar</div>
+        <div class="composer-caption">KitaPelita berjalan 100% lokal di perangkatmu &bull; Tanpa internet &amp; tanpa kirim data keluar</div>
       </div>
     </section>
 
@@ -4939,13 +4939,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="card">
             <div class="card-head">
               <h3>Pembaruan Aplikasi &amp; Changelog</h3>
-              <span id="updVersionPill" class="engine-pill">v0.3.1</span>
+              <span id="updVersionPill" class="engine-pill">v0.4.0</span>
             </div>
             <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
               <button id="btnCheckUpd" class="btn btn-ghost" onclick="checkUpdates(false)">Cek Update</button>
               <button id="btnInstallUpd" class="btn btn-accent" style="display:none" onclick="runOneClickUpdate()">Install Update</button>
-              <button id="btnRestartUpd" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart EverydAI</button>
+              <button id="btnRestartUpd" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart KitaPelita</button>
               <button class="btn btn-ghost" onclick="openChangelogModal()">Lihat Changelog</button>
             </div>
           </div>
@@ -4987,7 +4987,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="modal-head">
       <div style="display:flex;align-items:center;gap:8px">
         <h3 id="clModalTitle">Changelog &amp; Pembaruan</h3>
-        <span id="clVersionPill" class="engine-pill">v0.2.0</span>
+        <span id="clVersionPill" class="engine-pill">v0.4.0</span>
       </div>
       <button class="icon-btn" onclick="closeChangelogModal()" title="Tutup">&times;</button>
     </div>
@@ -5000,7 +5000,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button id="clBtnCheck" class="btn btn-ghost" onclick="checkUpdates(false)">Cek Update</button>
           <button id="clBtnInstall" class="btn btn-accent" style="display:none" onclick="runOneClickUpdate()">Install Update</button>
-          <button id="clBtnRestart" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart EverydAI</button>
+          <button id="clBtnRestart" class="btn btn-accent" style="display:none" onclick="restartEverydAI()">Restart KitaPelita</button>
         </div>
       </div>
       <div id="clCommitsWrap" style="display:none">
@@ -5604,7 +5604,7 @@ async function copyText(txt) {
 }
 
 async function exportContent(content, fmt) {
-  const name = `everydai_${state.profile}_${Date.now()}.${fmt}`;
+  const name = `kitapelita_${state.profile}_${Date.now()}.${fmt}`;
   const res = await api('/api/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -6226,9 +6226,9 @@ async function selectModel(filename) {
 
 /* ---- Shutdown Server (for pythonw.exe windowless launches) ---- */
 async function shutdownServer() {
-  if (!confirm('Matikan server lokal EverydAI sekarang?')) return;
+  if (!confirm('Matikan server lokal KitaPelita sekarang?')) return;
   try { await api('/api/shutdown', { method: 'POST' }); } catch (e) {}
-  document.body.innerHTML = '<div style="height:100vh;display:grid;place-items:center;background:#171717;color:#ececec;font-family:system-ui;text-align:center;padding:24px"><div><h2 style="margin-bottom:8px">EverydAI dimatikan</h2><p style="color:#8e8e8e;font-size:14px">Kamu bisa menutup jendela ini. Jalankan lagi dari ikon Desktop kapan saja.</p></div></div>';
+  document.body.innerHTML = '<div style="height:100vh;display:grid;place-items:center;background:#171717;color:#ececec;font-family:system-ui;text-align:center;padding:24px"><div><h2 style="margin-bottom:8px">KitaPelita dimatikan</h2><p style="color:#8e8e8e;font-size:14px">Kamu bisa menutup jendela ini. Jalankan lagi dari ikon Desktop kapan saja.</p></div></div>';
   setTimeout(() => { try { window.close(); } catch (e) {} }, 350);
 }
 
@@ -6238,7 +6238,7 @@ let updatingNow = false;
 function renderUpdateState(upd) {
   if (!upd) return;
   state.update = upd;
-  const ver = 'v' + (upd.version || '0.2.0');
+  const ver = 'v' + (upd.version || '0.4.0');
   const shortInstalled = upd.installed_sha ? upd.installed_sha.slice(0, 7) : '';
   const shortLatest = upd.latest_sha ? upd.latest_sha.slice(0, 7) : '';
 
@@ -6259,10 +6259,11 @@ function renderUpdateState(upd) {
   if (tbBtn && tbTxt) {
     if (needRestart) {
       tbBtn.style.display = 'inline-flex';
-      tbTxt.textContent = 'Restart EverydAI';
+      tbTxt.textContent = 'Restart KitaPelita';
     } else if (avail) {
       tbBtn.style.display = 'inline-flex';
-      tbTxt.textContent = updatingNow ? 'Mengunduh...' : 'Update Tersedia';
+      const lblVer = upd.latest_version ? `v${upd.latest_version}` : 'Tersedia';
+      tbTxt.textContent = updatingNow ? 'Mengunduh...' : `Update ${lblVer}`;
     } else {
       tbBtn.style.display = 'none';
     }
@@ -6270,9 +6271,10 @@ function renderUpdateState(upd) {
 
   let statusLine = `Versi lokal: ${ver}`;
   if (needRestart) {
-    statusLine = `Update ke ${ver} (${shortInstalled}) berhasil dipasang! Klik Restart EverydAI untuk memakai versi baru.`;
+    statusLine = `Update ke ${ver} (${shortInstalled}) berhasil dipasang! Klik Restart KitaPelita untuk memakai versi baru.`;
   } else if (avail) {
-    statusLine = `Update tersedia di ${upd.repo || 'GitHub'} (${shortLatest || 'terbaru'}${upd.latest_message ? ': ' + upd.latest_message : ''}).`;
+    const newVerTxt = upd.latest_version ? `v${upd.latest_version}` : (shortLatest || 'terbaru');
+    statusLine = `Update tersedia di ${upd.repo || 'GitHub'} (${newVerTxt}${upd.latest_message ? ': ' + upd.latest_message : ''}).`;
   } else if (upd.offline) {
     statusLine = `Offline — cek pembaruan dilewati (${ver}${shortInstalled ? ' • ' + shortInstalled : ''}).`;
   } else if (upd.last_checked_at) {
@@ -6317,7 +6319,7 @@ async function checkUpdates(silent = false) {
     if (!silent) {
       if (res.offline) showToast('Offline — tidak bisa cek update ke GitHub');
       else if (res.update_available) showToast('Update tersedia! Klik Install Update.');
-      else showToast('EverydAI sudah versi terbaru');
+      else showToast('KitaPelita sudah versi terbaru');
     }
   } catch (e) {
     if (!silent) showToast('Gagal cek update');
@@ -6331,12 +6333,16 @@ async function runOneClickUpdate() {
   if (updatingNow) return;
   updatingNow = true;
   renderUpdateState(state.update);
-  showToast('Mengunduh & memasang update dari GitHub...');
+  showToast('Mengunduh & memasang update KitaPelita dari GitHub...');
   try {
     const res = await api('/api/update/install', { method: 'POST' });
     if (res.status) renderUpdateState(res.status);
     if (!res.ok) {
       showToast(res.error || 'Gagal install update');
+      return;
+    }
+    if (res.mode === 'android_installer') {
+      showToast(res.message || 'Installer Android dibuka — tap Install untuk menyelesaikan update.', 5000);
       return;
     }
     showToast(`Update terpasang (${res.updated_files} file). Memuat ulang...`);
@@ -6350,7 +6356,7 @@ async function runOneClickUpdate() {
 }
 
 async function restartEverydAI() {
-  showToast('Memulai ulang EverydAI...');
+  showToast('Memulai ulang KitaPelita...');
   try { await api('/api/restart', { method: 'POST' }); } catch (e) {}
   for (let i = 0; i < 30; i++) {
     await new Promise(r => setTimeout(r, 500));
@@ -6368,8 +6374,19 @@ async function openChangelogModal() {
     const data = await api('/api/changelog');
     const secWrap = document.getElementById('clSectionsWrap');
     const secs = data.sections || [];
+    let upHtml = '';
+    if (data.upcoming_release && data.upcoming_release.version) {
+      const up = data.upcoming_release;
+      const upLines = String(up.body || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const upItems = upLines.map(l => l.startsWith('- ') || l.startsWith('* ') ? `<li>${formatInlineMd(l.slice(2))}</li>` : `<li>${formatInlineMd(l)}</li>`).join('');
+      upHtml = `
+        <div class="changelog-sec" style="margin-bottom:10px;border-color:rgba(16,185,129,0.45);background:var(--accent-soft)">
+          <h4>✨ Tersedia: ${esc(up.title || ('v' + up.version))} ${up.date ? `<span style="font-weight:400;font-size:11.5px;color:var(--muted)">(${esc(up.date)})</span>` : ''}</h4>
+          ${upItems ? `<ul>${upItems}</ul>` : '<p style="font-size:12.5px;color:var(--muted);margin:0">Klik Install Update di atas untuk memasang versi terbaru.</p>'}
+        </div>`;
+    }
     if (secs.length) {
-      secWrap.innerHTML = secs.map(s => `
+      secWrap.innerHTML = upHtml + secs.map(s => `
         <div class="changelog-sec" style="margin-bottom:10px">
           <h4>${esc(s.title)}</h4>
           <ul>${(s.items || []).map(it => `<li>${formatInlineMd(it)}</li>`).join('')}</ul>
@@ -6828,13 +6845,13 @@ def make_handler(app: AgentApp, shutdown_cb: Any = None, restart_cb: Any = None)
                     return
 
                 if path == "/api/restart":
-                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "EverydAI sedang dimulai ulang..."})
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "KitaPelita sedang dimulai ulang..."})
                     if callable(restart_cb):
                         threading.Timer(0.25, restart_cb).start()
                     return
 
                 if path == "/api/shutdown":
-                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "EverydAI sedang dimatikan..."})
+                    self._send_json(HTTPStatus.OK, {"ok": True, "message": "KitaPelita sedang dimatikan..."})
                     if callable(shutdown_cb):
                         threading.Timer(0.25, shutdown_cb).start()
                     return
@@ -6906,7 +6923,7 @@ def find_app_browser() -> Path | None:
 
 
 def open_desktop_window(url: str, fallback_browser: bool = True, prefer_tab: bool = False) -> bool:
-    """Open EverydAI as a standalone desktop window (no tabs/address bar), falling back to a normal browser tab."""
+    """Open KitaPelita as a standalone desktop window (no tabs/address bar), falling back to a normal browser tab."""
     if not prefer_tab:
         browser = find_app_browser()
         if browser is not None:
@@ -6938,7 +6955,7 @@ def open_desktop_window(url: str, fallback_browser: bool = True, prefer_tab: boo
 
 
 def _try_reuse_existing_instance(host: str, port: int, profile: str, open_browser: bool, prefer_tab: bool = False) -> bool:
-    """If EverydAI is already running on host:port, switch its profile and open the app window instead of failing."""
+    """If KitaPelita is already running on host:port, switch its profile and open the app window instead of failing."""
     url = f"http://{host}:{port}"
     try:
         with urllib.request.urlopen(f"{url}/api/status", timeout=1.5) as resp:
@@ -6962,12 +6979,12 @@ def _try_reuse_existing_instance(host: str, port: int, profile: str, open_browse
         pass
     if open_browser:
         open_desktop_window(url, fallback_browser=True, prefer_tab=prefer_tab)
-    print(f"[EverydAI] Instance sudah aktif di {url} — profil dialihkan ke {profile}.")
+    print(f"[KitaPelita] Instance sudah aktif di {url} — profil dialihkan ke {profile}.")
     return True
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="EverydAI — Portable Dual-Profile Offline AI Agent")
+    p = argparse.ArgumentParser(description="KitaPelita — Portable Dual-Profile Offline AI Agent")
     p.add_argument("--profile", choices=list(PROFILES.keys()), default=DEFAULT_PROFILE, help="Profil awal")
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1 untuk keamanan & izin mic)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port Web UI (default 3000)")
@@ -6977,7 +6994,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--ollama-url", default="", help="URL Ollama lokal (default http://127.0.0.1:11434)")
     p.add_argument("--ollama-model", default="", help="Nama model Ollama default (misal qwen2.5:1.5b)")
     p.add_argument("--mock-llm", action="store_true", help="Mode simulasi LLM tanpa membutuhkan model")
-    p.add_argument("--open-browser", action="store_true", help="Otomatis buka jendela aplikasi EverydAI saat server siap")
+    p.add_argument("--open-browser", action="store_true", help="Otomatis buka jendela aplikasi KitaPelita saat server siap")
     p.add_argument("--browser-tab", action="store_true", help="Buka di tab browser biasa, bukan jendela desktop mandiri")
     p.add_argument("--no-browser", action="store_true", help="Matikan auto-open jendela/browser")
     return p.parse_args(argv)
@@ -7032,7 +7049,7 @@ def main(argv: list[str] | None = None) -> int:
     server_ref["srv"] = server
 
     def _shutdown(signum: int, frame: Any) -> None:
-        print("\nMenghentikan server offline EverydAI...")
+        print("\nMenghentikan server offline KitaPelita...")
         _trigger_shutdown()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -7044,9 +7061,9 @@ def main(argv: list[str] | None = None) -> int:
     if want_browser:
         threading.Timer(0.6, lambda: open_desktop_window(url, fallback_browser=True, prefer_tab=prefer_tab)).start()
 
-    print(f"[EverydAI] Web UI : {url}")
-    print(f"[EverydAI] Profil : {args.profile} | Platform: {app.platform.platform_key} | Threads: {app.platform.safe_threads}")
-    print(f"[EverydAI] LLM    : {app.llm.state} — {app.llm.detail}")
+    print(f"[KitaPelita] Web UI : {url}")
+    print(f"[KitaPelita] Profil : {args.profile} | Platform: {app.platform.platform_key} | Threads: {app.platform.safe_threads}")
+    print(f"[KitaPelita] LLM    : {app.llm.state} — {app.llm.detail}")
     try:
         server.serve_forever()
     finally:

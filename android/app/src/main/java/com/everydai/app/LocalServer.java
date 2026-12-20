@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocalServer {
     private static final int PREFERRED_PORT = 3000;
     private static final int LLAMA_PORT = 8081;
-    private static final String DEFAULT_VERSION = "0.3.1";
+    private static final String DEFAULT_VERSION = "0.4.0";
 
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini", "itu",
@@ -133,11 +133,26 @@ public class LocalServer {
     );
 
     private final Context appContext;
+    public interface ApkInstallCallback {
+        void install(File apkFile);
+    }
+
     private final File baseDir;
     private final File nativeLibDir;
     private final File modelsDir;
     private final String indexHtml;
     private final Runnable onShutdown;
+    private final ApkInstallCallback onInstallApk;
+
+    private volatile String latestVersion = "";
+    private volatile String latestApkUrl = "";
+    private volatile String latestApkName = "";
+    private volatile String latestReleaseTitle = "";
+    private volatile String latestReleaseBody = "";
+    private volatile String latestReleaseDate = "";
+    private volatile String lastCheckedAt = "";
+    private volatile boolean updateAvailable = false;
+    private volatile boolean updateOffline = false;
 
     private ServerSocket serverSocket;
     private ExecutorService pool;
@@ -158,7 +173,7 @@ public class LocalServer {
     private final Set<String> dismissedAlerts = Collections.synchronizedSet(new HashSet<>());
     private final JSONArray tasks = new JSONArray();
 
-    public LocalServer(Context appContext, File baseDir, File nativeLibDir, String indexHtml, Runnable onShutdown) {
+    public LocalServer(Context appContext, File baseDir, File nativeLibDir, String indexHtml, Runnable onShutdown, ApkInstallCallback onInstallApk) {
         this.appContext = appContext;
         this.baseDir = baseDir;
         this.nativeLibDir = nativeLibDir;
@@ -166,6 +181,7 @@ public class LocalServer {
         this.modelsDir.mkdirs();
         this.indexHtml = indexHtml;
         this.onShutdown = onShutdown;
+        this.onInstallApk = onInstallApk;
         loadConfig();
         autoStartExistingModel();
     }
@@ -206,7 +222,7 @@ public class LocalServer {
         if (chosen != null) {
             final File toStart = chosen;
             activeModelFile = toStart.getName();
-            new Thread(() -> startLlamaServer(toStart), "EverydAI-LlamaBoot").start();
+            new Thread(() -> startLlamaServer(toStart), "KitaPelita-LlamaBoot").start();
         }
     }
 
@@ -254,7 +270,7 @@ public class LocalServer {
                             // discard
                         }
                     } catch (IOException ignored) {}
-                }, "EverydAI-LlamaLog");
+                }, "KitaPelita-LlamaLog");
                 drain.setDaemon(true);
                 drain.start();
             } catch (Exception e) {
@@ -332,7 +348,7 @@ public class LocalServer {
                     if (!running) break;
                 }
             }
-        }, "EverydAI-Accept");
+        }, "KitaPelita-Accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
         return port;
@@ -412,7 +428,7 @@ public class LocalServer {
         cur.percent = 0;
         cur.speedMbps = 0;
 
-        Thread t = new Thread(() -> downloadWorker(spec, cur), "EverydAI-DL-" + modelId);
+        Thread t = new Thread(() -> downloadWorker(spec, cur), "KitaPelita-DL-" + modelId);
         t.setDaemon(true);
         t.start();
         return new JSONObject().put("ok", true).put("id", modelId).put("state", "downloading");
@@ -433,7 +449,7 @@ public class LocalServer {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", "EverydAI-Android/0.3.0");
+                conn.setRequestProperty("User-Agent", "KitaPelita-Android/0.4.0");
                 if (resumeFrom > 0 && redirects == 0) {
                     conn.setRequestProperty("Range", "bytes=" + resumeFrom + "-");
                 }
@@ -704,7 +720,7 @@ public class LocalServer {
                 activeModelFile = fname;
                 backendMode = "llama";
                 saveConfig();
-                new Thread(() -> startLlamaServer(target), "EverydAI-LlamaSwitch").start();
+                new Thread(() -> startLlamaServer(target), "KitaPelita-LlamaSwitch").start();
                 sendJson(out, 200, new JSONObject().put("ok", true).put("active_model", fname).put("llm", buildLlmStatus()));
                 return;
             }
@@ -776,9 +792,7 @@ public class LocalServer {
                 return;
             }
             if ("/api/update/install".equals(path)) {
-                sendJson(out, 200, new JSONObject()
-                        .put("ok", false)
-                        .put("error", "Untuk versi Android APK, silakan unduh APK terbaru dari folder Google Drive / GitHub."));
+                sendJson(out, 200, downloadAndInstallApkUpdate());
                 return;
             }
             if ("/api/voice/speak".equals(path)) {
@@ -1424,7 +1438,7 @@ public class LocalServer {
         JSONArray alerts = buildAlerts();
         return new JSONObject()
                 .put("ok", true)
-                .put("brand", "EverydAI")
+                .put("brand", "KitaPelita")
                 .put("profile", activeProfile)
                 .put("profiles", buildProfiles())
                 .put("platform", "android-arm64")
@@ -1510,42 +1524,145 @@ public class LocalServer {
         return DEFAULT_VERSION;
     }
 
+    private int compareSemver(String a, String b) {
+        String[] pa = (a == null ? "0.0.0" : a.replaceAll("^[vV]", "").trim()).split("[^0-9]+");
+        String[] pb = (b == null ? "0.0.0" : b.replaceAll("^[vV]", "").trim()).split("[^0-9]+");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int va = 0;
+            int vb = 0;
+            try { if (i < pa.length && !pa[i].isEmpty()) va = Integer.parseInt(pa[i]); } catch (NumberFormatException ignored) {}
+            try { if (i < pb.length && !pb[i].isEmpty()) vb = Integer.parseInt(pb[i]); } catch (NumberFormatException ignored) {}
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
     private JSONObject buildUpdateStatus(boolean checkRemote) throws Exception {
-        JSONObject st = new JSONObject()
+        if (checkRemote) {
+            try {
+                URL u = new URL("https://api.github.com/repos/sikhsanf/EverydAI/releases/latest");
+                HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+                conn.setRequestProperty("User-Agent", "KitaPelita-Android/" + currentVersion());
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                if (conn.getResponseCode() == 200) {
+                    JSONObject rel = new JSONObject(readStream(conn.getInputStream()));
+                    String tag = rel.optString("tag_name", "").replaceAll("^[vV]", "").trim();
+                    String rName = rel.optString("name", "v" + tag).trim();
+                    String rBody = rel.optString("body", "").trim();
+                    String rDate = rel.optString("published_at", "");
+                    if (rDate.length() >= 10) rDate = rDate.substring(0, 10);
+
+                    String apkUrl = "";
+                    String apkName = "";
+                    JSONArray assets = rel.optJSONArray("assets");
+                    if (assets != null) {
+                        for (int i = 0; i < assets.length(); i++) {
+                            JSONObject a = assets.optJSONObject(i);
+                            if (a == null) continue;
+                            String an = a.optString("name", "");
+                            if (an.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                                apkUrl = a.optString("browser_download_url", "");
+                                apkName = an;
+                                break;
+                            }
+                        }
+                    }
+                    latestVersion = tag;
+                    latestApkUrl = apkUrl;
+                    latestApkName = apkName;
+                    latestReleaseTitle = rName;
+                    latestReleaseBody = rBody;
+                    latestReleaseDate = rDate;
+                    updateAvailable = (!tag.isEmpty() && compareSemver(tag, currentVersion()) > 0 && !apkUrl.isEmpty());
+                    updateOffline = false;
+                } else {
+                    updateOffline = true;
+                }
+            } catch (Exception e) {
+                updateOffline = true;
+            }
+            lastCheckedAt = nowStr();
+        }
+        return new JSONObject()
                 .put("ok", true)
                 .put("version", currentVersion())
                 .put("repo", "sikhsanf/EverydAI")
                 .put("branch", "main")
                 .put("installed_sha", "")
                 .put("latest_sha", "")
-                .put("update_available", false)
+                .put("latest_version", latestVersion)
+                .put("latest_message", latestReleaseTitle)
+                .put("latest_date", latestReleaseDate)
+                .put("update_available", updateAvailable)
                 .put("needs_restart", false)
-                .put("offline", false)
-                .put("last_checked_at", "");
-        if (checkRemote) {
-            try {
-                URL u = new URL("https://api.github.com/repos/sikhsanf/EverydAI/commits/main");
-                HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-                conn.setRequestProperty("User-Agent", "EverydAI-Android/0.3.0");
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(4000);
-                if (conn.getResponseCode() == 200) {
-                    JSONObject head = new JSONObject(readStream(conn.getInputStream()));
-                    String sha = head.optString("sha", "");
-                    JSONObject c = head.optJSONObject("commit");
-                    String msg = c != null ? c.optString("message", "").split("\n")[0] : "";
-                    st.put("latest_sha", sha)
-                            .put("latest_message", msg)
-                            .put("last_checked_at", nowStr())
-                            .put("update_available", false);
-                } else {
-                    st.put("offline", true);
-                }
-            } catch (Exception e) {
-                st.put("offline", true).put("last_checked_at", nowStr());
-            }
+                .put("offline", updateOffline)
+                .put("last_checked_at", lastCheckedAt);
+    }
+
+    private JSONObject downloadAndInstallApkUpdate() throws Exception {
+        if (latestApkUrl.isEmpty()) {
+            buildUpdateStatus(true);
         }
-        return st;
+        if (updateOffline || latestApkUrl.isEmpty()) {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", "Tidak bisa menemukan APK rilis terbaru di GitHub. Pastikan internet aktif.")
+                    .put("status", buildUpdateStatus(false));
+        }
+        File updatesDir = new File(appContext.getCacheDir(), "updates");
+        updatesDir.mkdirs();
+        File part = new File(updatesDir, "KitaPelita-update.apk.part");
+        File target = new File(updatesDir, "KitaPelita-update.apk");
+        HttpURLConnection conn = null;
+        try {
+            String curUrl = latestApkUrl;
+            int redirects = 0;
+            while (true) {
+                conn = (HttpURLConnection) new URL(curUrl).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(60000);
+                conn.setRequestProperty("User-Agent", "KitaPelita-Android/" + currentVersion());
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.isEmpty() || redirects++ >= 8) {
+                        throw new IOException("Terlalu banyak redirect saat mengunduh APK.");
+                    }
+                    curUrl = loc.startsWith("/") ? (new URL(curUrl).getProtocol() + "://" + new URL(curUrl).getHost() + loc) : loc;
+                    continue;
+                }
+                if (code != 200) throw new IOException("HTTP " + code + " saat mengunduh APK update.");
+                break;
+            }
+            try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                 FileOutputStream fos = new FileOutputStream(part)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = is.read(buf)) != -1) fos.write(buf, 0, n);
+            }
+            if (target.exists()) target.delete();
+            if (!part.renameTo(target)) throw new IOException("Gagal menyiapkan file APK update.");
+            if (onInstallApk != null) onInstallApk.install(target);
+            return new JSONObject()
+                    .put("ok", true)
+                    .put("mode", "android_installer")
+                    .put("message", "Installer KitaPelita v" + latestVersion + " dibuka — tap Install untuk menyelesaikan update.")
+                    .put("updated_files", 1)
+                    .put("needs_restart", false)
+                    .put("status", buildUpdateStatus(false));
+        } catch (Exception e) {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("error", "Gagal mengunduh update APK: " + e.getMessage())
+                    .put("status", buildUpdateStatus(false));
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private JSONObject buildChangelog() throws Exception {
@@ -1563,12 +1680,20 @@ public class LocalServer {
             }
         }
         if (cur != null) sections.put(cur);
-        return new JSONObject()
+        JSONObject out = new JSONObject()
                 .put("ok", true)
                 .put("version", currentVersion())
                 .put("markdown", md)
                 .put("sections", sections)
                 .put("recent_commits", new JSONArray());
+        if (updateAvailable && !latestVersion.isEmpty()) {
+            out.put("upcoming_release", new JSONObject()
+                    .put("version", latestVersion)
+                    .put("title", latestReleaseTitle)
+                    .put("body", latestReleaseBody)
+                    .put("date", latestReleaseDate));
+        }
+        return out;
     }
 
     private JSONArray loadReminders(String profile) {

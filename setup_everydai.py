@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SAC-Safe Windows & Cross-Platform Setup Script for EverydAI (Ollama Backend).
+"""SAC-Safe Windows & Cross-Platform Setup Script for KitaPelita (Ollama Backend).
 
 Runs strictly via the user's officially signed Python interpreter (ZERO unsigned .exe/.dll/.bat).
 Automatically skips downloading Ollama or models when they already exist on the machine.
@@ -335,9 +335,9 @@ def create_windows_shortcuts() -> None:
     icon_path = str(BASE_DIR / "assets" / "everydai.ico")
 
     specs = [
-        ("EverydAI.lnk", f'"{app_py}" --open-browser'),
+        ("KitaPelita.lnk", f'"{app_py}" --open-browser'),
     ]
-    for old_lnk in ("EverydAI - Office Work.lnk", "EverydAI - Daily Life.lnk"):
+    for old_lnk in ("KitaPelita.lnk", "KitaPelita - Office Work.lnk", "KitaPelita - Daily Life.lnk"):
         ps_del = (
             "$desk = [Environment]::GetFolderPath('Desktop'); "
             f"$p = Join-Path $desk '{_ps_escape(old_lnk)}'; "
@@ -390,7 +390,7 @@ def launch_everydai(profile: str = "office", ollama_url: str = DEFAULT_OLLAMA_UR
     else:
         kw["start_new_session"] = True
     subprocess.Popen(cmd, **kw)
-    print(f"[RUN]   EverydAI ({profile}) diluncurkan sebagai jendela aplikasi mandiri (Edge/Chrome App mode).")
+    print(f"[RUN]   KitaPelita ({profile}) diluncurkan sebagai jendela aplikasi mandiri (Edge/Chrome App mode).")
 
 
 def detect_device_spec() -> dict:
@@ -460,18 +460,18 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    p = argparse.ArgumentParser(description="Setup SAC-Safe EverydAI (Ollama Backend)")
+    p = argparse.ArgumentParser(description="Setup SAC-Safe KitaPelita (Ollama Backend)")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"Model Ollama yang diunduh (default: {DEFAULT_MODEL}, atau 'auto' sesuai spek)")
     p.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL, help=f"URL API Ollama (default: {DEFAULT_OLLAMA_URL})")
     p.add_argument("--skip-pull", action="store_true", help="Lewati unduh model Ollama")
     p.add_argument("--no-shortcuts", action="store_true", help="Lewati pembuatan shortcut Desktop")
-    p.add_argument("--no-launch", action="store_true", help="Jangan otomatis membuka EverydAI setelah setup")
+    p.add_argument("--no-launch", action="store_true", help="Jangan otomatis membuka KitaPelita setelah setup")
     p.add_argument("--dry-run", "--check", dest="dry_run", action="store_true", help="Mode cek saja tanpa install/ubah file")
     args = p.parse_args(argv)
 
     ollama_url = normalize_url(args.ollama_url)
 
-    print("=== EverydAI Setup (Windows 11 Smart App Control Safe — Ollama) ===")
+    print("=== KitaPelita Setup (Windows 11 Smart App Control Safe — Ollama) ===")
     print(f"Folder : {BASE_DIR}")
     print(f"Python : {sys.version.split()[0]} ({sys.executable})")
 
@@ -561,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_launch:
         launch_everydai("office", ollama_url=ollama_url)
 
-    print("=== Setup selesai! EverydAI terbuka di jendela aplikasi mandiri (Smart App Control tetap ON). ===")
+    print("=== Setup selesai! KitaPelita terbuka di jendela aplikasi mandiri (Smart App Control tetap ON). ===")
     return 0
 
 

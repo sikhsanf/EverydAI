@@ -210,7 +210,7 @@ def run_http_tests() -> None:
         # Status check
         code, body, _ = http_get("/api/status")
         st = json.loads(body)
-        assert code == 200 and st["brand"] == "EverydAI" and st["profile"] == "daily_life" and st["llm"]["state"] == "mock", st
+        assert code == 200 and st["brand"] == "KitaPelita" and st["profile"] == "daily_life" and st["llm"]["state"] == "mock", st
         assert "device" in st and st["device"]["ram_total_gb"] > 0 and len(st["device"]["models"]) == 4, st.get("device")
 
         # Device check endpoint

@@ -29,13 +29,13 @@ if exist "%ROOT%\bin\win-x64\python\python.exe" (
 
 if "%PY_CMD%"=="" (
     echo [ERROR] Python 3 tidak ditemukan.
-    echo Gunakan installer EverydAI-Setup.exe atau install Python 3.10+ dari python.org.
+    echo Gunakan installer KitaPelita-Setup.exe atau install Python 3.10+ dari python.org.
     pause
     exit /b 1
 )
 
 echo ========================================================
-echo   EverydAI - Mode: DAILY LIFE (Offline AI Assistant)
+echo   KitaPelita - Mode: DAILY LIFE (Offline AI Assistant)
 echo   Browser akan terbuka otomatis ke http://127.0.0.1:3000
 echo ========================================================
 %PY_CMD% "%ROOT%\app.py" --profile daily_life --open-browser %*
@@ -43,7 +43,7 @@ set "EXIT_CODE=%ERRORLEVEL%"
 
 if not "%EXIT_CODE%"=="0" (
     echo.
-    echo [ERROR] EverydAI berhenti dengan kode keluar %EXIT_CODE%.
+    echo [ERROR] KitaPelita berhenti dengan kode keluar %EXIT_CODE%.
     pause
 )
 exit /b %EXIT_CODE%

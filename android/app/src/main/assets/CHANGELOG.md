@@ -1,4 +1,9 @@
-# Changelog EverydAI
+# Changelog KitaPelita
+
+## v0.4.0 (2026-12-20)
+- **Rebrand ke KitaPelita:** Nama aplikasi untuk Windows & Android sekarang resmi menjadi **KitaPelita** (shortcut Desktop otomatis diperbarui menjadi `KitaPelita.lnk`).
+- **Android 1–2 Klik Check & Install Update:** Versi APK sekarang otomatis mengecek **GitHub Releases** (`sikhsanf/EverydAI`), menampilkan **catatan Changelog versi terbaru** di dalam modal sebelum update, mengunduh APK langsung, dan membuka installer bawaan Android tanpa menghapus model Qwen yang sudah tersimpan di HP.
+- **Tampilan Update Terpadu:** Baik Windows maupun Android sama-sama menampilkan tombol **`Update Tersedia`** di pojok kanan atas dan changelog terbaru.
 
 ## v0.3.1 (2026-12-20)
 - **Device Check & Rekomendasi Model LLM (Windows & Android):** Otomatis membaca spesifikasi perangkat (RAM total & bebas, CPU cores, GPU/VRAM di Windows, storage bebas) dan langsung memberi saran model paling pas plus badge kecocokan tiap model (`★ Direkomendasikan` / `Bisa Jalan` / `Agak Berat` / `Tidak Disarankan`).

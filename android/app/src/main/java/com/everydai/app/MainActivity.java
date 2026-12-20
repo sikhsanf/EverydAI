@@ -2,9 +2,13 @@ package com.everydai.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.ViewGroup;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -21,9 +25,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Full-screen mobile-responsive WebView host for EverydAI.
+ * Full-screen mobile-responsive WebView host for KitaPelita.
  * Extracts bundled offline docs on first launch, runs LocalServer on 127.0.0.1,
- * and handles hardware back button navigation cleanly.
+ * handles 1-2 click in-app APK updates via ApkFileProvider, and manages back navigation.
  */
 public class MainActivity extends Activity {
     private WebView webView;
@@ -74,12 +78,42 @@ public class MainActivity extends Activity {
 
         String indexHtml = readAssetText("www/index.html");
         File nativeLibDir = new File(getApplicationInfo().nativeLibraryDir);
-        localServer = new LocalServer(getApplicationContext(), baseDir, nativeLibDir, indexHtml, () -> runOnUiThread(this::finish));
+        localServer = new LocalServer(
+                getApplicationContext(),
+                baseDir,
+                nativeLibDir,
+                indexHtml,
+                () -> runOnUiThread(this::finish),
+                apkFile -> runOnUiThread(() -> installApk(apkFile))
+        );
         try {
             int port = localServer.start();
             webView.loadUrl("http://127.0.0.1:" + port + "/");
         } catch (IOException e) {
             Toast.makeText(this, "Gagal memulai server lokal: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void installApk(File apkFile) {
+        if (apkFile == null || !apkFile.isFile()) {
+            Toast.makeText(this, "File update APK tidak ditemukan.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                Toast.makeText(this, "Aktifkan izin 'Install unknown apps' untuk KitaPelita, lalu tap Install Update lagi.", Toast.LENGTH_LONG).show();
+                Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(perm);
+                return;
+            }
+            Uri contentUri = Uri.parse("content://" + ApkFileProvider.AUTHORITY + "/" + apkFile.getName());
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(installIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Gagal membuka installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
