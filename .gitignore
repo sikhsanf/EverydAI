@@ -23,12 +23,15 @@ bin/win-x64/piper/
 *.pyd
 *.zip
 
-# Generated databases, logs, browser profiles, maps & exports
+# Generated databases, logs, private memory/reminders, browser profiles, maps & exports
 *.db
 *.db-wal
 *.db-shm
 *.log
 *.mbtiles
+memory.json
+memory.json.tmp
+profiles/*/reminders.json
 app_window_profile/
 output/*
 !output/.gitkeep
