@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocalServer {
     private static final int PREFERRED_PORT = 3000;
     private static final int LLAMA_PORT = 8081;
-    private static final String DEFAULT_VERSION = "0.6.0";
+    private static final String DEFAULT_VERSION = "0.6.1";
 
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "apa", "yang", "dan", "di", "ke", "dari", "untuk", "dengan", "ini", "itu",

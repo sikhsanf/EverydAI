@@ -1,5 +1,9 @@
 # Changelog KitaPelita
 
+## v0.6.1 (2026-12-20)
+- **Dasar Putih Cerah & Ambient Wash LearnersFam:** Menghilangkan warna *paper white*/krem ala Claude dan menggantinya dengan dasar **putih bersih (`#FFFFFF`)** + pendar cahaya lembut ala `learnersfam.my.id` (violet, rose, teal — tanpa oranye/krem) serta kartu kaca *frosted* ringan.
+- **Ruang Napas Top Bar Android Lebih Aman:** Menambahkan `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`, pemicu ulang `WindowInsets` saat *attach* dan *resume* agar status bar Android 15 tidak pernah menempel ke konten, serta menambah padding atas di topbar, drawer sidebar, modal, dan seluruh halaman tab.
+
 ## v0.6.0 (2026-12-20)
 - **Fix Top Bar & Keyboard di Android 15:** Menambahkan *edge-to-edge WindowInsets* native (status bar, cutout, nav bar, dan IME/keyboard) serta layout `welcome` scrollable + deteksi `kb-open` agar tombol atas & sapaan tidak lagi mepet atau bertabrakan dengan jam/baterai saat membuka menu maupun mengetik.
 - **Animasi Typing AI Cepat:** Jawaban AI kini tampil dengan efek ketik cepat dan halus (kursor plum berkedip, animasi ikon *sunburst* saat berpikir, plus tombol *Tampilkan semua* jika ingin langsung loncat ke teks penuh).

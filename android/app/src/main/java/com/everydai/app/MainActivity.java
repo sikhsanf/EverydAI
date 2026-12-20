@@ -15,6 +15,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -50,8 +51,8 @@ public class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void applySystemBarsTheme(boolean dark) {
-        int shellColor = Color.parseColor(dark ? "#141311" : "#FAF7F2");
-        int navColor = Color.parseColor(dark ? "#1B1918" : "#FCFBF8");
+        int shellColor = Color.parseColor(dark ? "#121216" : "#FFFFFF");
+        int navColor = Color.parseColor(dark ? "#18171C" : "#FFFFFF");
         if (rootView != null) rootView.setBackgroundColor(shellColor);
         if (webView != null) webView.setBackgroundColor(shellColor);
         Window win = getWindow();
@@ -89,12 +90,19 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        Window win = getWindow();
+        if (win != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            win.setAttributes(lp);
+        }
+
         rootView = new FrameLayout(this);
-        rootView.setBackgroundColor(Color.parseColor("#FAF7F2"));
+        rootView.setBackgroundColor(Color.parseColor("#FFFFFF"));
         rootView.setFitsSystemWindows(false);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#FAF7F2"));
+        webView.setBackgroundColor(Color.parseColor("#FFFFFF"));
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -139,11 +147,21 @@ public class MainActivity extends Activity {
                 return insets.consumeSystemWindowInsets();
             }
         });
+        rootView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                v.requestApplyInsets();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {}
+        });
 
         rootView.addView(webView);
         setContentView(rootView);
         applySystemBarsTheme(false);
         rootView.requestApplyInsets();
+        rootView.post(() -> { if (rootView != null) rootView.requestApplyInsets(); });
 
         File baseDir = getFilesDir();
         copyAssetsIfMissing("profiles", new File(baseDir, "profiles"));
@@ -229,6 +247,12 @@ public class MainActivity extends Activity {
         } catch (IOException e) {
             return "<html><body style='background:#171717;color:#fff;font-family:sans-serif;padding:24px'><h2>Gagal memuat UI</h2></body></html>";
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (rootView != null) rootView.requestApplyInsets();
     }
 
     @Override

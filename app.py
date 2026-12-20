@@ -60,7 +60,7 @@ OUTPUT_DIR = BASE_DIR / "output"
 LOGS_DIR = BASE_DIR / "logs"
 PROFILES_DIR = BASE_DIR / "profiles"
 
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
 DEFAULT_UPDATE_REPO = "sikhsanf/EverydAI"
 DEFAULT_UPDATE_BRANCH = "main"
 
@@ -3762,60 +3762,60 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <title>KitaPelita — Offline AI Assistant</title>
 <style>
   :root, [data-theme="light"] {
-    --shell: #faf7f2;
-    --bg: #fcfbf8;
-    --sidebar: #f5f1ea;
-    --surface: #fcfbf8;
-    --surface-2: #f4f0e8;
-    --surface-hover: #efece5;
-    --user-bubble: #efece5;
+    --shell: #ffffff;
+    --bg: rgba(255, 255, 255, 0.72);
+    --sidebar: rgba(255, 255, 255, 0.80);
+    --surface: rgba(255, 255, 255, 0.90);
+    --surface-2: rgba(246, 247, 251, 0.85);
+    --surface-hover: #eef0f6;
+    --user-bubble: #f1f2f7;
     --code-bg: #141311;
     --text: #141311;
-    --text-2: #4a463f;
-    --muted: #6e6960;
-    --border: rgba(20, 19, 17, 0.09);
-    --border-strong: rgba(20, 19, 17, 0.16);
-    --shadow: 0 4px 22px rgba(20, 19, 17, 0.06);
-    --shadow-pill: 0 6px 26px rgba(20, 19, 17, 0.08);
+    --text-2: #42403c;
+    --muted: #6c6a66;
+    --border: rgba(20, 19, 17, 0.08);
+    --border-strong: rgba(20, 19, 17, 0.14);
+    --shadow: 0 1px 2px rgba(20, 19, 17, 0.03), 0 16px 36px -22px rgba(67, 56, 202, 0.16);
+    --shadow-pill: 0 2px 6px rgba(20, 19, 17, 0.04), 0 14px 30px -16px rgba(67, 56, 202, 0.16);
     --accent: #7c3a52;
     --accent-hover: #652d42;
-    --accent-soft: rgba(124, 58, 82, 0.11);
-    --accent-border: rgba(124, 58, 82, 0.40);
+    --accent-soft: rgba(124, 58, 82, 0.10);
+    --accent-border: rgba(124, 58, 82, 0.36);
     --wing-daily: #0f766e;
     --wing-office: #4338ca;
     --amber: #4338ca;
-    --amber-soft: rgba(67, 56, 202, 0.11);
+    --amber-soft: rgba(67, 56, 202, 0.10);
     --danger: #be123c;
     --send-bg: #141311;
-    --send-fg: #faf7f2;
-    --backdrop: rgba(20, 19, 17, 0.30);
+    --send-fg: #ffffff;
+    --backdrop: rgba(20, 19, 17, 0.28);
   }
   [data-theme="dark"] {
-    --shell: #141311;
-    --bg: #1b1918;
-    --sidebar: #141311;
-    --surface: #242122;
-    --surface-2: #201d1e;
-    --surface-hover: #2d282b;
-    --user-bubble: #2a2528;
-    --code-bg: #0f0e0d;
-    --text: #faf7f2;
-    --text-2: #c9c3b9;
-    --muted: #938d84;
-    --border: rgba(250, 247, 242, 0.09);
-    --border-strong: rgba(250, 247, 242, 0.16);
-    --shadow: 0 6px 26px rgba(0, 0, 0, 0.36);
-    --shadow-pill: 0 8px 30px rgba(0, 0, 0, 0.44);
-    --accent: #d97a94;
-    --accent-hover: #e58ea6;
-    --accent-soft: rgba(217, 122, 148, 0.16);
-    --accent-border: rgba(217, 122, 148, 0.48);
+    --shell: #121216;
+    --bg: rgba(24, 23, 28, 0.82);
+    --sidebar: rgba(18, 18, 22, 0.90);
+    --surface: rgba(34, 32, 39, 0.90);
+    --surface-2: rgba(29, 27, 34, 0.85);
+    --surface-hover: #2d2a35;
+    --user-bubble: #2a2733;
+    --code-bg: #0c0c10;
+    --text: #ffffff;
+    --text-2: #d0cdd8;
+    --muted: #938fa0;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --shadow: 0 6px 26px rgba(0, 0, 0, 0.40);
+    --shadow-pill: 0 8px 30px rgba(0, 0, 0, 0.46);
+    --accent: #e87a90;
+    --accent-hover: #f090a3;
+    --accent-soft: rgba(232, 122, 144, 0.16);
+    --accent-border: rgba(232, 122, 144, 0.48);
     --wing-daily: #2dd4bf;
     --wing-office: #818cf8;
     --amber: #818cf8;
     --amber-soft: rgba(129, 140, 248, 0.14);
     --danger: #fb7185;
-    --send-bg: #faf7f2;
+    --send-bg: #ffffff;
     --send-fg: #141311;
     --backdrop: rgba(0, 0, 0, 0.58);
   }
@@ -5455,9 +5455,161 @@ INDEX_HTML = r"""<!DOCTYPE html>
     body.kb-open .welcome h2 { font-size: 22px !important; }
     body.kb-open .composer-area { padding: 6px 12px 8px !important; }
   }
+
+  /* ---- v0.6.1 LearnersFam Luminous White + Ambient Wash & Top-Bar Clearance ---- */
+  html, body {
+    background: var(--shell) !important;
+  }
+  .ambient-wash {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    background: linear-gradient(135deg, #ffffff 0%, #fcfbfe 50%, #f3f5fc 100%);
+  }
+  [data-theme="dark"] .ambient-wash {
+    background: linear-gradient(135deg, #111115 0%, #16141c 55%, #12151d 100%);
+  }
+  .wash-orb {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(84px);
+    will-change: transform;
+  }
+  .orb-violet {
+    width: 560px; height: 560px; top: -210px; right: -140px;
+    background: radial-gradient(circle, rgba(124, 108, 240, 0.16) 0%, rgba(124, 108, 240, 0.04) 50%, transparent 74%);
+    animation: kpDriftA 18s ease-in-out infinite alternate;
+  }
+  .orb-rose {
+    width: 520px; height: 520px; top: 18%; left: -200px;
+    background: radial-gradient(circle, rgba(232, 122, 144, 0.14) 0%, rgba(232, 122, 144, 0.03) 50%, transparent 74%);
+    animation: kpDriftB 22s ease-in-out infinite alternate;
+  }
+  .orb-teal {
+    width: 500px; height: 500px; bottom: -190px; right: 8%;
+    background: radial-gradient(circle, rgba(42, 157, 143, 0.12) 0%, rgba(42, 157, 143, 0.03) 52%, transparent 74%);
+    animation: kpDriftA 24s ease-in-out infinite alternate-reverse;
+  }
+  [data-theme="dark"] .orb-violet {
+    background: radial-gradient(circle, rgba(124, 108, 240, 0.10) 0%, transparent 70%);
+  }
+  [data-theme="dark"] .orb-rose {
+    background: radial-gradient(circle, rgba(232, 122, 144, 0.08) 0%, transparent 70%);
+  }
+  [data-theme="dark"] .orb-teal {
+    background: radial-gradient(circle, rgba(42, 157, 143, 0.08) 0%, transparent 70%);
+  }
+  @keyframes kpDriftA {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(-44px, 38px, 0) scale(1.06); }
+  }
+  @keyframes kpDriftB {
+    0% { transform: translate3d(0, 0, 0) scale(1.02); }
+    100% { transform: translate3d(52px, -28px, 0) scale(0.96); }
+  }
+  @keyframes kpSilkFlow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 100% 50%; }
+  }
+  .silk-bar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 2.5px;
+    z-index: 60;
+    pointer-events: none;
+    background: linear-gradient(90deg, #5b6cf9, #e87a90, #7c3a52, #2a9d8f, #5b6cf9);
+    background-size: 260% 100%;
+    animation: kpSilkFlow 12s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wash-orb, .silk-bar { animation: none !important; }
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
+  }
+  .sidebar {
+    background: var(--sidebar) !important;
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+  [data-theme="light"] .sidebar {
+    background: rgba(255, 255, 255, 0.88) !important;
+  }
+  .main {
+    background: transparent !important;
+  }
+  .topbar {
+    background: transparent !important;
+  }
+  .view-sheet {
+    background: rgba(255, 255, 255, 0.88) !important;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-top: 1px solid var(--border);
+  }
+  [data-theme="dark"] .view-sheet {
+    background: rgba(24, 23, 28, 0.90) !important;
+  }
+  .composer-area {
+    background: transparent !important;
+  }
+  .mobile-nav {
+    background: rgba(255, 255, 255, 0.94) !important;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-top: 1px solid var(--border);
+  }
+  [data-theme="dark"] .mobile-nav {
+    background: rgba(24, 23, 28, 0.94) !important;
+  }
+  .card, .adv-details {
+    background: var(--surface);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .modal-card {
+    margin-top: 12px;
+    max-height: calc(100dvh - 48px);
+  }
+
+  @media (max-width: 820px) {
+    .main { background: transparent !important; }
+    .topbar {
+      background: transparent !important;
+      padding: max(14px, env(safe-area-inset-top)) 14px 12px !important;
+      min-height: 62px !important;
+    }
+    .sidebar .sb-inner {
+      padding-top: max(16px, env(safe-area-inset-top)) !important;
+    }
+    .page-scroll {
+      padding: 18px 14px 36px !important;
+    }
+    .view-sheet {
+      border-radius: 26px 26px 0 0;
+      box-shadow: 0 -2px 24px rgba(67, 56, 202, 0.06);
+    }
+    .sidebar.mobile-open {
+      background: rgba(255, 255, 255, 0.96) !important;
+    }
+    [data-theme="dark"] .sidebar.mobile-open {
+      background: rgba(18, 18, 22, 0.97) !important;
+    }
+  }
 </style>
 </head>
 <body>
+<div class="silk-bar" aria-hidden="true"></div>
+<div class="ambient-wash" aria-hidden="true">
+  <div class="wash-orb orb-violet"></div>
+  <div class="wash-orb orb-rose"></div>
+  <div class="wash-orb orb-teal"></div>
+</div>
 <div class="app">
   <div id="backdrop" class="drawer-backdrop" onclick="closeMobileSidebar()"></div>
 
@@ -5821,7 +5973,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="card">
             <div class="card-head">
               <h3>Pembaruan Aplikasi &amp; Changelog</h3>
-              <span id="updVersionPill" class="engine-pill">v0.6.0</span>
+              <span id="updVersionPill" class="engine-pill">v0.6.1</span>
             </div>
             <p id="updStatusText" style="font-size:13px;color:var(--muted);margin-bottom:10px">Memeriksa status versi lokal...</p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
