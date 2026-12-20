@@ -39,10 +39,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#171717"));
+        root.setBackgroundColor(Color.parseColor("#F3F2EC"));
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#171717"));
+        webView.setBackgroundColor(Color.parseColor("#F3F2EC"));
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));

@@ -1,5 +1,11 @@
 # Changelog KitaPelita
 
+## v0.5.0 (2026-12-20)
+- **Redesign UI/UX ala Claude (Android & Windows):** Tampilan baru yang jauh lebih bersih, lapang, dan tenang — tema default **Warm Alabaster** (terang hangat) dengan opsi **Warm Charcoal** (mode gelap).
+- **Layar Awal Minimalis:** Sapaan tipografi serif editorial dengan ikon *sunburst* terakota, tanpa tumpukan kartu di layar HP agar fokus langsung ke percakapan.
+- **Single-Pill Composer + Tombol `+`:** Semua kontrol (`Dokumen/RAG`, `Duet`, `Suara`, ganti mode `Daily Life`/`Office Work`, dan `Prompt Cepat`) dirapikan ke menu popover `+` di dalam satu pill composer yang bersih.
+- **Navigasi Bawah 4 Ikon di Mobile:** Bottom navigation bar minimalis (Chat, Proactive & Tasks, Knowledge & Files, Models & Device) yang nyaman dijangkau satu tangan di HP Samsung.
+
 ## v0.4.0 (2026-12-20)
 - **Rebrand ke KitaPelita:** Nama aplikasi untuk Windows & Android sekarang resmi menjadi **KitaPelita** (shortcut Desktop otomatis diperbarui menjadi `KitaPelita.lnk`).
 - **Android 1–2 Klik Check & Install Update:** Versi APK sekarang otomatis mengecek **GitHub Releases** (`sikhsanf/EverydAI`), menampilkan **catatan Changelog versi terbaru** di dalam modal sebelum update, mengunduh APK langsung, dan membuka installer bawaan Android tanpa menghapus model Qwen yang sudah tersimpan di HP.
